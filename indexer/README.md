@@ -337,8 +337,9 @@ python -m pytest -q
 The service is implemented and tested. The CLOB is deployed on Stellar testnet
 and the indexer was exercised against it for fractional matching. Mercury is not
 configured in this workspace, so live event ingestion and webhooks remain
-unverified. The keeper's Gamma parser and control flow are tested; a live
-Polygon relay/CTF run still needs funded keeper keys.
+unverified. A keeper `--dry-run` fetched a live Gamma market and planned
+`close_at=1798775940`, `refund_after=1799380740` without writing. A live Polygon
+relay/CTF run still needs funded keeper keys and a relay registration.
 
 ## Known limits
 
