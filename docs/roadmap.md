@@ -9,7 +9,7 @@ own CTF and keyed by `conditionId`. A curator can choose which markets to suppor
 but cannot forge an outcome.
 
 Contract work is tracked separately in [contracts-backlog.md](contracts-backlog.md).
-Finish that before building off-chain services.
+The optional matcher is the only off-chain service built ahead of that list.
 
 ## Phase 0 - make it safe to run (before outsiders use it)
 
@@ -29,8 +29,10 @@ Finish that before building off-chain services.
 
 `stellar/contracts/prediction-market`: outcome ledger, split/merge, escrowed
 limit orders, permissionless matching (same-outcome, complete-set mint/merge),
-close/resolve/redeem. 19 tests. No creator fee, no designated MM, no AMM.
-Axelar `execute`, the Mercury indexer/order-book API, contract-view reconciliation, and Postgres writer locking are wired; next: trusted-relay timelock and an optional matcher.
+close/resolve/redeem. 26 tests. No creator fee, no designated MM, no AMM.
+Axelar `execute`, the Mercury indexer/order-book API, contract-view reconciliation,
+Postgres writer locking, fractional amounts, and an optional matcher are wired;
+next: trusted-relay timelock, SEP-41 custody design, fees, and neg-risk.
 
 ## Phase 1 - MVP product (creator pools with real friends, testnet)
 

@@ -2,7 +2,7 @@
 
 Status: main-market foundation implemented in
 `stellar/contracts/prediction-market`. No creator fees, no designated market
-maker, no AMM, no off-chain matcher required.
+maker, no AMM, and an optional off-chain matcher.
 
 ## Model
 
@@ -10,7 +10,8 @@ maker, no AMM, no off-chain matcher required.
 - 1 winning share redeems for 1 USDC from the market collateral; a losing share
   redeems for 0. Void redeems for 0.5 per share.
 - 1 USDC can be split into 1 YES + 1 NO, and merged back.
-- Orders are **whole shares** (1 share = 1 USDC payout = 10^7 stroops).
+- Share amounts use 7 decimals (1 share = 1 USDC payout = 10^7 stroops) and
+  may be fractional, down to one stroop.
 - Outcome balances are an internal multi-token ledger keyed by
   `(market_id, outcome, owner)`. They are transferable before `close_at`.
   They are not SEP-41 tokens yet.
@@ -40,7 +41,8 @@ maker, no AMM, no off-chain matcher required.
 
 Orders are escrowed limit orders:
 
-- Buy: escrows `price × shares` USDC.
+- Buy: escrows `ceil(price × amount / 10^7)` USDC, so fractional amounts are
+  fully covered; unused escrow is refunded on fill or cancel.
 - Sell: escrows the outcome shares.
 - Anyone can call the match functions; no operator key and no signed-order
   gossip. A market with no active orders is simply an empty book, so the UI can
@@ -62,7 +64,8 @@ the owner cancels and then redeems.
 ## Invariants
 
 - Before resolution: `yes_supply == no_supply == collateral`.
-- Contract USDC = `collateral` + remaining buy escrow (exact under whole shares).
+- Contract USDC = `collateral` + remaining buy escrow. Buy escrow rounds up;
+  execution costs round down, and the excess returns to the buyer.
 - An order's escrow always covers its remaining amount.
 - Split/merge, complete-set mint/merge and transfers preserve supply/collateral.
 - Redeem burns balances before paying and cannot be repeated.
@@ -72,15 +75,16 @@ the owner cancels and then redeems.
 
 - Internal ledger, not SEP-41. A wrapper can be added if external composability
   is required.
-- Whole shares only; fractional balances can be merged/redeemed but not traded.
+- Fractional amounts are supported; very small amounts whose cost rounds to
+  zero are rejected.
 - No creator fee, protocol fee, maker rebate, or liquidity rewards.
 - No designated market maker: anyone can place orders; empty books stay empty.
 - Resolver is a configured address for manual fallback. The Axelar executable is
   wired; the trusted relay setter is owner-only and has no timelock yet.
 - No on-chain order-book index. The indexer builds bids/asks from
   `OrderPlaced`/`OrderCancelled`/`TradeMatched` events.
-- No off-chain matcher. Permissionless match calls are enough for the
-  foundation; a matcher can call the same functions later.
+- The optional matcher is in `indexer/pm_indexer/matcher.py`; it calls the
+  permissionless functions and holds no user funds.
 - Binary only; no neg-risk/multi-outcome.
 - Global pause only; no per-market pause.
 - Markets are owner-created; no curator role or creation fee yet.
@@ -99,7 +103,7 @@ After deploy:
 
 ## Tests
 
-`cd stellar && cargo test -p prediction-market` — 23 tests covering split/merge,
+`cd stellar && cargo test -p prediction-market` — 26 tests covering split/merge,
 order escrow/cancel, same-outcome match, complete-set mint/merge, partial fills,
 close/trading halt, pause, resolve, redeem, void, transfer, failure paths and the
 Axelar execute path (approved message, trusted relay, bad payload, early result).
@@ -110,7 +114,7 @@ Wasm: `target/wasm32v1-none/release/prediction_market.wasm` (~92K).
 
 1. Trusted-relay timelock and two-step owner rotation (mirror the legacy contract).
 2. Indexer: active order book per market, last trade, "not started" state.
-3. Optional off-chain matcher using `match_orders`/`match_buy_orders`/
-   `match_sell_orders`.
-4. SEP-41 wrapper if outcome tokens must be listed elsewhere.
-5. Fees/maker rewards only after the market is validated.
+3. SEP-41 wrapper if outcome tokens must be listed elsewhere; this needs a
+   custody/authorization design before implementation.
+4. Fees/maker rewards only after the market is validated.
+5. Neg-risk/multi-outcome markets, which need a separate contract model.

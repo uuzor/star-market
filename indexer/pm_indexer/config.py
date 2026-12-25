@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 try:
     from dotenv import load_dotenv
@@ -38,6 +38,8 @@ class Settings:
     stellar_network_passphrase: str = "Test SDF Network ; September 2015"
     sync_lock_key: int = 0x53544152
     enable_ledger_enrichment: bool = True
+    matcher_secret: str | None = field(default=None, repr=False)
+    matcher_interval: float = 5.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -69,6 +71,10 @@ class Settings:
             ),
             sync_lock_key=int(os.getenv("SYNC_LOCK_KEY", "0x53544152"), 0),
             enable_ledger_enrichment=_bool("LEDGER_ENRICHMENT", True),
+            matcher_secret=os.getenv("MATCHER_SECRET", "").strip() or None,
+            matcher_interval=max(
+                1.0, float(os.getenv("MATCHER_INTERVAL_SECONDS", "5"))
+            ),
         )
 
     def require_sync_config(self) -> None:
@@ -79,6 +85,17 @@ class Settings:
             missing.append("MERCURY_AUTH")
         if missing:
             raise RuntimeError(f"missing indexer config: {', '.join(missing)}")
+
+    def require_match_config(self) -> None:
+        missing = []
+        if not self.clob_contract_id:
+            missing.append("CLOB_CONTRACT_ID")
+        if not self.soroban_rpc_url:
+            missing.append("SOROBAN_RPC_URL")
+        if not self.matcher_secret:
+            missing.append("MATCHER_SECRET")
+        if missing:
+            raise RuntimeError(f"missing matcher config: {', '.join(missing)}")
 
     def require_reconcile_config(self) -> None:
         missing = []

@@ -93,6 +93,8 @@ of advancing the same cursor.
 | `STELLAR_NETWORK_PASSPHRASE` | Network passphrase matching the RPC |
 | `SYNC_LOCK_KEY` | Postgres advisory-lock key |
 | `LEDGER_ENRICHMENT` | Resolve tx hashes to ledger/time via `getTransaction` |
+| `MATCHER_SECRET` | Optional funded key for the off-chain matcher; never commit |
+| `MATCHER_INTERVAL_SECONDS` | Matcher follow-loop idle interval |
 
 ## Event decoding
 
@@ -160,6 +162,30 @@ The reconciler calls `market(market_id)`, `order(order_id)`, and
 resolution, supplies, collateral, order remaining/status, and position
 balances. `--dry-run` prints the diff without writing. It checks indexed
 orders/positions; it does not discover orders that never produced an event.
+
+## Optional off-chain matcher
+
+The contract intentionally exposes permissionless match calls. If you want a
+keeper to pair crossing orders, run the optional matcher with a dedicated
+funded Stellar account:
+
+```bash
+# one pass over all open indexed markets
+python -m pm_indexer match
+
+# one market only
+python -m pm_indexer match --market-id <hex_market_id>
+
+# keep looking for new crossings
+python -m pm_indexer match --follow
+```
+
+It reads open orders from Postgres, picks one best crossing per market, and
+submits `match_orders`, `match_buy_orders`, or `match_sell_orders`. It never
+holds user funds and needs no operator key in the contract. The submitter pays
+network fees and must be funded. A transaction can fail if the book moved after
+the plan was built; failures are returned per market and the next pass
+re-plans. Use `MATCHER_SECRET`; do not reuse the contract owner key.
 
 ## API
 
@@ -231,7 +257,7 @@ cd indexer
 python -m pytest -q
 ```
 
-25 tests cover:
+31 tests cover:
 
 - Soroban XDR decoding (map data, snake_case topics, malformed input)
 - idempotent ingestion
@@ -244,6 +270,8 @@ python -m pytest -q
 - contract-view reconciler (market/order/position drift, dry-run)
 - Postgres advisory lock acquisition and contention
 - Soroban RPC view calls, `getTransaction` ledger enrichment, and backfill
+- matcher planning for same-outcome, complete-set mint/merge, self-trade guards,
+  and Soroban call construction
 
 ## Live status
 
@@ -263,4 +291,4 @@ smoke-tested against Stellar testnet RPC using the deployed settlement contract;
   path for a complete initial state.
 - One sync writer per database. Postgres uses a session advisory lock; SQLite
   relies on the process-local lock.
-- Whole-share CLOB only; the contract rejects non-whole-share orders.
+- Fractional CLOB amounts down to one stroop; costs use floor division.

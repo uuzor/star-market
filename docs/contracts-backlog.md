@@ -40,11 +40,11 @@ items.
 | Mercury ledger enrichment | Resolve tx → ledger/close time via Soroban RPC | Done |
 | Goldsky fallback source | Swap provider behind the same raw-event boundary | Deferred |
 | Indexer order book | Bids/asks, last trade, "not started" state | Next |
-| Off-chain matcher | Can call the permissionless match functions | Deferred |
-| SEP-41 outcome tokens | External composability; internal ledger today | Deferred |
-| Fractional shares | Whole shares only in the MVP | Deferred |
-| Fees / maker rewards | No creator or protocol fee in the MVP | Deferred |
-| Neg-risk / multi-outcome | Binary only | Deferred |
+| Off-chain matcher | Can call the permissionless match functions | Done (optional keeper) |
+| SEP-41 outcome tokens | External composability; internal ledger today | Deferred (custody/auth design) |
+| Fractional shares | Allow 7-decimal partial amounts | Done |
+| Fees / maker rewards | No creator or protocol fee in the MVP | Deferred (product decision) |
+| Neg-risk / multi-outcome | Binary only | Deferred (separate contract model) |
 
 ## Soroban settlement (`stellar/contracts/market-settlement`)
 

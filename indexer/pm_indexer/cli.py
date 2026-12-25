@@ -4,10 +4,12 @@ import argparse
 import json
 import logging
 import time
+from dataclasses import asdict
 
 from .api import create_app
 from .config import Settings
 from .db import build_engine, init_db, session_factory
+from .matcher import OrderBookMatcher, SorobanMatcher
 from .mercury import MercuryClient
 from .projector import Ingestor
 from .reconcile import Reconciler
@@ -36,12 +38,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Stellar CLOB Mercury indexer")
     parser.add_argument(
         "command",
-        choices=["init-db", "sync", "serve", "reconcile", "enrich"],
+        choices=["init-db", "sync", "serve", "reconcile", "enrich", "match"],
         nargs="?",
         default="serve",
     )
     parser.add_argument("--follow", action="store_true", help="sync continuously")
-    parser.add_argument("--market-id", help="market to reconcile")
+    parser.add_argument("--market-id", help="market to reconcile or match")
     parser.add_argument("--all", action="store_true", help="reconcile every indexed market")
     parser.add_argument("--dry-run", action="store_true", help="report drift only")
     parser.add_argument("--limit", type=int, default=100, help="ledger enrichment batch")
@@ -58,6 +60,26 @@ def main() -> None:
         return
 
     engine, ingestor = _ingestor(settings)
+    if args.command == "match":
+        settings.require_match_config()
+        matcher = OrderBookMatcher(session_factory(engine))
+        submitter = SorobanMatcher(
+            settings.clob_contract_id,
+            settings.soroban_rpc_url,
+            settings.stellar_network_passphrase,
+            settings.matcher_secret,
+        )
+        while True:
+            results = matcher.run_once(
+                submitter.submit,
+                [args.market_id] if args.market_id else None,
+            )
+            print(json.dumps([asdict(r) for r in results], indent=2))
+            if not args.follow:
+                break
+            time.sleep(settings.matcher_interval)
+        return
+
     if args.command == "sync":
         while True:
             count = ingestor.sync_once()

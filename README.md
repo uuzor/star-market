@@ -10,7 +10,7 @@ escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
 > Status: **testnet-stage prototype, not audited.** EVM: 37 unit + 8 fork.
-> Soroban: 46 settlement + 23 CLOB. Mercury indexer: 25 Python tests. The
+> Soroban: 46 settlement + 26 CLOB. Mercury indexer: 31 Python tests. The
 > settlement relay is verified on Amoy + Stellar testnet; the CLOB and indexer
 > are local/test-only. Do not take real money yet.
 
@@ -31,10 +31,10 @@ stellar/contracts/market-settlement/  Stellar (Soroban, Rust) — legacy parimut
   src/test.rs                         46 tests (settlement, edge cases, pools, policies)
 stellar/contracts/prediction-market/  Stellar (Soroban, Rust) — main market CLOB
   src/lib.rs                          outcome ledger + split/merge + escrowed orders + matching + resolve/redeem
-  src/test.rs                         23 tests (orders, complete sets, close, resolution, Axelar)
+  src/test.rs                         26 tests (orders, fractional amounts, complete sets, close, resolution, Axelar)
 indexer/                              Mercury indexer + order-book API
   pm_indexer/                         XDR decoder, projections, FastAPI, CLI
-  tests/                              25 tests (decode, projections, API, reconciler, lock, ledger)
+  tests/                              31 tests (decode, projections, API, reconciler, lock, ledger, matcher)
   README.md                           setup, API, webhook, limits
 docs/relay.md                         design, verified addresses, testnet runbook, risks
 docs/audit.md                         review: fund-loss findings, fixes, residual risks
@@ -59,7 +59,7 @@ docs/prediction-market-clob.md        CLOB model, matching cases, invariants, MV
   the 43-byte Polymarket result, and resolves after close. Manual resolver stays.
 - No orders means no secondary market; the UI can show "not started".
 
-No creator fee, no AMM, no off-chain matcher, whole-share orders, binary only.
+No creator fee, no AMM, optional off-chain matcher, fractional orders, binary only.
 The read-only book/trades/positions API is in `indexer/` and uses Mercury
 Classic; an empty book returns `not_started`.
 See [prediction-market-clob.md](docs/prediction-market-clob.md) and

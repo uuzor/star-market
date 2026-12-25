@@ -10,7 +10,8 @@ use stellar_axelar_std::{
 
 /// 1 USDC = 10^7 stroops; prices are in the same 7-decimal scale.
 const PRICE_SCALE: i128 = 10_000_000;
-/// Orders and matches are whole shares (1 share pays 1 USDC at resolution).
+/// Share scale: 1 share = 1 USDC at resolution. Amounts may be fractional,
+/// down to one stroop of a share.
 const SHARE: i128 = 10_000_000;
 const OUTCOME_YES: u32 = 0;
 const OUTCOME_NO: u32 = 1;
@@ -479,7 +480,7 @@ impl PredictionMarket {
         if price <= 0 || price >= PRICE_SCALE {
             return Err(ContractError::InvalidPrice);
         }
-        if amount <= 0 || amount % SHARE != 0 {
+        if amount <= 0 {
             return Err(ContractError::InvalidAmount);
         }
         let market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
@@ -595,7 +596,7 @@ impl PredictionMarket {
         if buy.owner == sell.owner {
             return Err(ContractError::SelfTrade);
         }
-        if amount <= 0 || amount % SHARE != 0 {
+        if amount <= 0 {
             return Err(ContractError::InvalidAmount);
         }
         if amount > buy.remaining || amount > sell.remaining {
@@ -607,18 +608,11 @@ impl PredictionMarket {
             return Err(ContractError::PriceMismatch);
         }
 
-        let shares = amount / SHARE;
-        let escrow_used = buy
-            .price
-            .checked_mul(shares)
-            .ok_or(ContractError::Overflow)?;
-        if escrow_used > buy.escrow {
+        let escrow_used = mul_div(buy.price, amount, SHARE)?;
+        if escrow_used <= 0 || escrow_used > buy.escrow {
             return Err(ContractError::Overfill);
         }
-        let payment = sell
-            .price
-            .checked_mul(shares)
-            .ok_or(ContractError::Overflow)?;
+        let payment = mul_div(sell.price, amount, SHARE)?;
         if payment <= 0 {
             return Err(ContractError::InvalidAmount);
         }
@@ -694,7 +688,7 @@ impl PredictionMarket {
         if yes.owner == no.owner {
             return Err(ContractError::SelfTrade);
         }
-        if amount <= 0 || amount % SHARE != 0 {
+        if amount <= 0 {
             return Err(ContractError::InvalidAmount);
         }
         if amount > yes.remaining || amount > no.remaining {
@@ -706,20 +700,13 @@ impl PredictionMarket {
         let mut market = read_market(env, &yes.market_id).ok_or(ContractError::MarketNotFound)?;
         require_open(env, &market)?;
 
-        let shares = amount / SHARE;
-        let escrow_yes = yes
-            .price
-            .checked_mul(shares)
-            .ok_or(ContractError::Overflow)?;
-        let escrow_no = no
-            .price
-            .checked_mul(shares)
-            .ok_or(ContractError::Overflow)?;
+        let escrow_yes = mul_div(yes.price, amount, SHARE)?;
+        if escrow_yes <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        let escrow_no = sub(amount, escrow_yes)?;
         if escrow_yes > yes.escrow || escrow_no > no.escrow {
             return Err(ContractError::Overfill);
-        }
-        if add(escrow_yes, escrow_no)? != amount {
-            return Err(ContractError::PriceMismatch);
         }
 
         yes.escrow = sub(yes.escrow, escrow_yes)?;
@@ -788,7 +775,7 @@ impl PredictionMarket {
         if yes.owner == no.owner {
             return Err(ContractError::SelfTrade);
         }
-        if amount <= 0 || amount % SHARE != 0 {
+        if amount <= 0 {
             return Err(ContractError::InvalidAmount);
         }
         if amount > yes.remaining || amount > no.remaining {
@@ -800,18 +787,11 @@ impl PredictionMarket {
         let mut market = read_market(env, &yes.market_id).ok_or(ContractError::MarketNotFound)?;
         require_open(env, &market)?;
 
-        let shares = amount / SHARE;
-        let pay_yes = yes
-            .price
-            .checked_mul(shares)
-            .ok_or(ContractError::Overflow)?;
-        let pay_no = no
-            .price
-            .checked_mul(shares)
-            .ok_or(ContractError::Overflow)?;
-        if add(pay_yes, pay_no)? != amount {
-            return Err(ContractError::PriceMismatch);
+        let pay_yes = mul_div(yes.price, amount, SHARE)?;
+        if pay_yes <= 0 {
+            return Err(ContractError::InvalidAmount);
         }
+        let pay_no = sub(amount, pay_yes)?;
 
         debit(
             env,
@@ -1145,13 +1125,31 @@ fn sub(a: i128, b: i128) -> Result<i128, ContractError> {
     a.checked_sub(b).ok_or(ContractError::Overflow)
 }
 
-fn buy_cost(price: i128, amount: i128) -> Result<i128, ContractError> {
-    if amount % SHARE != 0 {
-        return Err(ContractError::InvalidAmount);
+fn mul_div(value: i128, amount: i128, denominator: i128) -> Result<i128, ContractError> {
+    value
+        .checked_mul(amount)
+        .ok_or(ContractError::Overflow)?
+        .checked_div(denominator)
+        .ok_or(ContractError::InvalidAmount)
+}
+
+fn mul_div_ceil(value: i128, amount: i128, denominator: i128) -> Result<i128, ContractError> {
+    let product = value.checked_mul(amount).ok_or(ContractError::Overflow)?;
+    let quotient = product
+        .checked_div(denominator)
+        .ok_or(ContractError::InvalidAmount)?;
+    let remainder = product
+        .checked_rem(denominator)
+        .ok_or(ContractError::InvalidAmount)?;
+    if remainder > 0 {
+        add(quotient, 1)
+    } else {
+        Ok(quotient)
     }
-    let cost = price
-        .checked_mul(amount / SHARE)
-        .ok_or(ContractError::Overflow)?;
+}
+
+fn buy_cost(price: i128, amount: i128) -> Result<i128, ContractError> {
+    let cost = mul_div_ceil(price, amount, SHARE)?;
     if cost <= 0 {
         return Err(ContractError::InvalidAmount);
     }

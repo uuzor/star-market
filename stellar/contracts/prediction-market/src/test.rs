@@ -642,3 +642,71 @@ fn test_axelar_before_close_fails() {
         ContractError::TooEarly
     );
 }
+
+#[test]
+fn test_fractional_share_match() {
+    let h = setup();
+    let id = market_id(&h.env, 12);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    let amount = 3 * SHARE / 2;
+
+    let buy = h.place(&h.alice, &id, OUTCOME_YES, SIDE_BUY, P60, amount);
+    h.split(&h.bob, &id, amount);
+    let sell = h.place(&h.bob, &id, OUTCOME_YES, SIDE_SELL, P50, amount);
+    h.client.match_orders(&buy, &sell, &amount);
+
+    assert_eq!(h.position(&id, OUTCOME_YES, &h.alice), amount);
+    assert_eq!(h.position(&id, OUTCOME_YES, &h.bob), 0);
+    assert_eq!(h.position(&id, OUTCOME_NO, &h.bob), amount);
+    // Buyer paid the seller's 0.50 price, not its 0.60 limit.
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 7_500_000);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 7_500_000);
+    assert_eq!(h.client.market(&id).unwrap().collateral, amount);
+}
+
+#[test]
+fn test_fractional_complete_set() {
+    let h = setup();
+    let id = market_id(&h.env, 13);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    let amount = 3 * SHARE / 2;
+
+    let yes = h.place(&h.alice, &id, OUTCOME_YES, SIDE_BUY, P60, amount);
+    let no = h.place(&h.bob, &id, OUTCOME_NO, SIDE_BUY, P40, amount);
+    h.client.match_buy_orders(&yes, &no, &amount);
+
+    assert_eq!(h.position(&id, OUTCOME_YES, &h.alice), amount);
+    assert_eq!(h.position(&id, OUTCOME_NO, &h.bob), amount);
+    let m = h.client.market(&id).unwrap();
+    assert_eq!(m.yes_supply, amount);
+    assert_eq!(m.no_supply, amount);
+    assert_eq!(m.collateral, amount);
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 9_000_000);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 6_000_000);
+}
+
+#[test]
+fn test_fractional_buy_escrow_rounds_up() {
+    let h = setup();
+    let id = market_id(&h.env, 14);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    let amount = 15; // 0.0000015 shares
+
+    let yes = h.place(&h.alice, &id, OUTCOME_YES, SIDE_BUY, 1_000_000, amount);
+    let no = h.place(&h.bob, &id, OUTCOME_NO, SIDE_BUY, 9_000_000, amount);
+    h.client.match_buy_orders(&yes, &no, &amount);
+
+    assert_eq!(h.position(&id, OUTCOME_YES, &h.alice), amount);
+    assert_eq!(h.position(&id, OUTCOME_NO, &h.bob), amount);
+    assert_eq!(h.client.market(&id).unwrap().collateral, amount);
+    // 1*15/10 rounds up to 2; 9*15/10 rounds up to 14; the 1-stroop
+    // over-escrow on YES returns to the buyer when the order fills.
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 1);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 14);
+}
