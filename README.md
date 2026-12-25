@@ -135,6 +135,7 @@ with `close_at=1798331137` and `refund_after=1798935937`.
 | - | - |
 | Upload refund/guard wasm | [`992de5d1…`](https://stellar.expert/explorer/testnet/tx/992de5d1cc203bf0eb5aad55c435aec93320d70b082adc444025a6c9359791c3) |
 | Deploy CLOB v4 | [`c4fd7746…`](https://stellar.expert/explorer/testnet/tx/c4fd77467e9f4ba1730089b89473c0ae42724ee6a51fbe9bed664741d2eb4511) |
+| Set trusted relay (`polygon-sepolia`, `0x7002Bd2060C8829d659ddE0d6254293624f3855C`) | [`be0cf38c…`](https://stellar.expert/explorer/testnet/tx/be0cf38ce631cc7f80efaec1a9cd08e605ae36b06e7fdf217722c955567e3098) |
 | Create market | [`bd6db258…`](https://stellar.expert/explorer/testnet/tx/bd6db258cdfb6bc561529fec83a5d644f90f801b79095fc2f2cda34619439436) |
 | Split 100,000,000 stroops | [`2314464e…`](https://stellar.expert/explorer/testnet/tx/2314464e1fd034d62aabfbda06ea8f9b4898ace6b7830d12745953b2e36a945d) |
 
