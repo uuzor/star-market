@@ -106,7 +106,8 @@ the owner cancels and then redeems.
   `OrderPlaced`/`OrderCancelled`/`TradeMatched` events.
 - The optional matcher is in `indexer/pm_indexer/matcher.py`; it calls the
   permissionless functions and holds no user funds.
-- Binary only; no neg-risk/multi-outcome.
+- Binary only; the keeper accepts CTF/V1 only and rejects V2/PositionManager
+  markets and neg-risk/multi-outcome markets.
 - Global pause only; no per-market pause.
 - Markets are owner-created; no curator role or creation fee yet.
 

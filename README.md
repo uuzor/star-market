@@ -10,7 +10,7 @@ escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
 > Status: **testnet-stage prototype, not audited.** EVM: 37 unit + 8 fork.
-> Soroban: 46 settlement + 29 CLOB. Mercury indexer/keeper: 43 Python tests. The
+> Soroban: 46 settlement + 29 CLOB. Mercury indexer/keeper: 44 Python tests. The
 > settlement relay is verified on Amoy + Stellar testnet. The CLOB is deployed
 > and exercised live on Stellar testnet; the Mercury indexer and matcher are
 > tested locally and against the live CLOB, but Mercury is not configured.
@@ -206,7 +206,9 @@ Stellar contract `CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`
 
 - **Two position systems, both read-only.** V1 reads CTF; V2 reads
   `PositionManager.getPayout` with position IDs derived from the conditionId
-  ([analysis](docs/polymarket-v2-analysis.md)). No CLOB or order flow.
+  ([analysis](docs/polymarket-v2-analysis.md)). The CLOB keeper deliberately
+  accepts only binary V1/CTF markets and rejects V2 markets, so it supports one
+  position system first.
 - **No short-ending markets.** `MIN_LEAD_TIME = 72h` and
   `MIN_BETTING_WINDOW = 24h` reject 5m/15m and same-day markets at creation.
 - **Late betting.** The CLOB requires `close_at` to be at least 24 hours after

@@ -228,7 +228,9 @@ python -m pm_indexer keeper --follow
 Rules:
 
 - Fetches `conditionId`, `question`, `outcomes`, and `endDate` from Gamma.
-- Only CTF binary markets are accepted; `negRisk` markets are skipped.
+- Only binary CTF (V1) markets are accepted. V2/PositionManager markets and
+  `negRisk` markets are rejected; ambiguous low-byte-zero ids without a Gamma
+  `version` are also rejected.
 - `close_at = endDate - KEEPER_CLOSE_BUFFER_SECONDS`, and the CLOB still
   enforces a 24-hour minimum close delay.
 - `refund_after = close_at + KEEPER_REFUND_GRACE_SECONDS`; the CLOB requires at
@@ -314,7 +316,7 @@ cd indexer
 python -m pytest -q
 ```
 
-43 tests cover:
+44 tests cover:
 
 - Soroban XDR decoding (map data, snake_case topics, malformed input)
 - idempotent ingestion

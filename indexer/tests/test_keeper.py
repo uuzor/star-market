@@ -183,6 +183,21 @@ def test_skips_market_that_closes_too_soon(tmp_path) -> None:
     assert relay.registered_calls == []
 
 
+def test_skips_v2_market(tmp_path) -> None:
+    metadata = FakeMetadata(
+        PolymarketMarket(
+            condition_id=CID,
+            question="V2 market",
+            outcomes=("Yes", "No"),
+            end_date=VALID_END,
+            version="v2",
+        )
+    )
+    result = _keeper(tmp_path, metadata=metadata).run_once([CID])[0]
+    assert result.status == "skipped"
+    assert "V2/PositionManager" in (result.error or "")
+
+
 def test_skips_neg_risk_market(tmp_path) -> None:
     metadata = FakeMetadata(
         PolymarketMarket(
@@ -240,6 +255,7 @@ def test_gamma_metadata_parses_json_fields() -> None:
             "question": "Will it rain?",
             "outcomes": '["Yes", "No"]',
             "endDate": "2026-01-02T03:04:05Z",
+            "version": "v1",
             "negRisk": False,
             "active": True,
             "closed": False,

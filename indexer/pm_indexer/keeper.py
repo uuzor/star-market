@@ -138,6 +138,7 @@ class PolymarketMarket:
     neg_risk: bool = False
     active: bool = True
     closed: bool = False
+    version: str = "unknown"
 
     @property
     def stellar_market_id(self) -> str:
@@ -153,6 +154,7 @@ class PolymarketMarket:
             neg_risk=_bool(row.get("negRisk", False)),
             active=_bool(row.get("active", True)),
             closed=_bool(row.get("closed", False)),
+            version=str(row.get("version") or "unknown").strip().lower(),
         )
 
 
@@ -381,6 +383,12 @@ class Keeper:
         market = self.metadata.fetch(cid)
         if len(market.outcomes) != 2:
             raise KeeperSkip(f"only binary markets are supported: {market.outcomes}")
+        if market.version.startswith("v2"):
+            raise KeeperSkip("Polymarket V2/PositionManager markets are not supported")
+        if market.version == "unknown" and int(cid[-2:], 16) == 0:
+            raise KeeperSkip(
+                "cannot distinguish a V2 market from a low-byte-zero CTF market"
+            )
         if market.neg_risk:
             raise KeeperSkip("neg-risk markets are not supported")
         if not market.active or market.closed:
