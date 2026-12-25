@@ -48,7 +48,7 @@ pip install -r requirements-dev.txt  # includes pytest
 python -m pm_indexer init-db   # .env is loaded automatically
 ```
 
-4. Run one sync, a continuous worker, or the API:
+4. Run one sync, a continuous worker, the API, or a reconciliation pass:
 
 ```bash
 # backfill from cursor 0, then stop
@@ -59,12 +59,21 @@ python -m pm_indexer sync --follow
 
 # API; the default process also polls Mercury
 python -m pm_indexer serve --port 8080
+
+# compare projections with the contract and repair drift
+python -m pm_indexer reconcile --market-id <market_id> --dry-run
+python -m pm_indexer reconcile --all
+
+# backfill ledger metadata for events ingested before enrichment was enabled
+python -m pm_indexer enrich --limit 100
 ```
 
 For production, run **one** sync writer and any number of API-only readers with
 `START_POLLER=false`. The writer can be `sync --follow`; the API can be
 `serve` with the poller disabled. Postgres is recommended; SQLite is only for
-local work and tests.
+local work and tests. On Postgres, `sync_once` takes
+`pg_try_advisory_lock(SYNC_LOCK_KEY)` so a second writer skips the cycle instead
+of advancing the same cursor.
 
 ## Environment
 
@@ -80,6 +89,10 @@ local work and tests.
 | `MERCURY_WEBHOOK_SECRET` | HMAC secret for `/webhooks/mercury` |
 | `START_POLLER` | Set `false` for API-only replicas |
 | `CORS_ORIGINS` | Comma-separated UI origins |
+| `SOROBAN_RPC_URL` | Soroban RPC for contract views and ledger enrichment |
+| `STELLAR_NETWORK_PASSPHRASE` | Network passphrase matching the RPC |
+| `SYNC_LOCK_KEY` | Postgres advisory-lock key |
+| `LEDGER_ENRICHMENT` | Resolve tx hashes to ledger/time via `getTransaction` |
 
 ## Event decoding
 
@@ -122,6 +135,31 @@ For reference, the contract events are:
 `raw_events.id` is the Mercury cursor/id and the idempotency key. Ingestion is
 single-transaction per event: raw row + projection + processed timestamp. A
 replayed event is skipped.
+
+Mercury Classic does not include a ledger in its documented event response.
+When `LEDGER_ENRICHMENT=true`, the service calls Soroban RPC `getTransaction`
+for each new tx hash, caches the result, and stores `ledger` and
+`ledger_closed_at`. If RPC is unavailable the event still ingests with null
+ledger metadata; trade history falls back to Mercury event ID and ingestion
+time. Set `LEDGER_ENRICHMENT=false` for a pure Mercury backfill when RPC calls
+would be too expensive. Use `enrich` to backfill existing rows later.
+
+## Reconciliation
+
+The indexer is event-sourced, but the contract is the source of truth. Run:
+
+```bash
+python -m pm_indexer reconcile --market-id <hex_market_id> --dry-run
+python -m pm_indexer reconcile --market-id <hex_market_id>
+python -m pm_indexer reconcile --all
+```
+
+The reconciler calls `market(market_id)`, `order(order_id)`, and
+`balance(market_id, outcome, owner)` through Soroban RPC
+`simulateTransaction`, compares them with Postgres, and repairs close time,
+resolution, supplies, collateral, order remaining/status, and position
+balances. `--dry-run` prints the diff without writing. It checks indexed
+orders/positions; it does not discover orders that never produced an event.
 
 ## API
 
@@ -193,7 +231,7 @@ cd indexer
 python -m pytest -q
 ```
 
-16 tests cover:
+25 tests cover:
 
 - Soroban XDR decoding (map data, snake_case topics, malformed input)
 - idempotent ingestion
@@ -203,17 +241,26 @@ python -m pytest -q
 - cursor persistence across syncs
 - book API (`not_started`, `active`, `resolved`)
 - webhook HMAC
+- contract-view reconciler (market/order/position drift, dry-run)
+- Postgres advisory lock acquisition and contention
+- Soroban RPC view calls, `getTransaction` ledger enrichment, and backfill
+
+## Live status
+
+The service is implemented and tested, but this workspace had no deployed CLOB
+contract and no Mercury JWT. The reconciliation views and ledger resolver were
+smoke-tested against Stellar testnet RPC using the deployed settlement contract;
+`order()`/`balance()` against a live CLOB remain unverified until deployment.
 
 ## Known limits
 
 - Mercury Classic's documented event response does not include a ledger field.
-  The schema accepts optional `ledger`/`ledger_closed_at` if Mercury supplies
-  them; otherwise trades are ordered by Mercury event id and `created_at` is
-  ingestion time. If exact ledger timestamps are required, enrich from
-  `/txs/by-hash` or switch the raw source to Goldsky.
-- No contract-view reconciler yet. Events are the source of truth; add a
-  scheduled reconciliation job that reads `market()`, `order()` and
-  `balance()` through Soroban RPC before going live with material money.
-- One sync writer per database. The in-process lock is enough for a single
-  process; use a Postgres advisory lock before running multiple writers.
+  `LEDGER_ENRICHMENT=true` resolves it through Soroban RPC and caches the tx
+  metadata; if RPC is unavailable, trades fall back to Mercury event ID and
+  ingestion time.
+- The reconciler repairs indexed markets, orders, and positions. It does not
+  discover orders that never produced an event; use the deployment/backfill
+  path for a complete initial state.
+- One sync writer per database. Postgres uses a session advisory lock; SQLite
+  relies on the process-local lock.
 - Whole-share CLOB only; the contract rejects non-whole-share orders.

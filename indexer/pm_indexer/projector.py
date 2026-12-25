@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
@@ -20,6 +23,7 @@ from .models import (
     utcnow,
 )
 from .mercury import MercuryClient
+from .soroban import SorobanError, SorobanLedgerResolver
 
 log = logging.getLogger(__name__)
 
@@ -34,11 +38,16 @@ class Ingestor:
         settings: Settings,
         client: MercuryClient,
         sessions: sessionmaker,
+        engine: Engine | None = None,
+        ledger_resolver: SorobanLedgerResolver | None = None,
     ) -> None:
         self.settings = settings
         self.client = client
         self.sessions = sessions
+        self.engine = engine
+        self.ledger_resolver = ledger_resolver
         self._lock = threading.Lock()
+        self._ledger_cache: dict[str, tuple[int | None, datetime | None]] = {}
 
     def cursor(self) -> int:
         with self.sessions() as session:
@@ -54,33 +63,106 @@ class Ingestor:
                 state.value = str(cursor)
             session.commit()
 
+    @contextmanager
+    def _sync_guard(self):
+        # Process-local lock plus a Postgres session advisory lock. The latter is
+        # what stops two API/worker replicas from advancing the same cursor.
+        with self._lock:
+            if self.engine is None or self.engine.dialect.name != "postgresql":
+                yield True
+                return
+            conn = self.engine.connect()
+            try:
+                acquired = bool(
+                    conn.execute(
+                        text("SELECT pg_try_advisory_lock(:key)"),
+                        {"key": self.settings.sync_lock_key},
+                    ).scalar()
+                )
+                if not acquired:
+                    yield False
+                    return
+                try:
+                    yield True
+                finally:
+                    conn.execute(
+                        text("SELECT pg_advisory_unlock(:key)"),
+                        {"key": self.settings.sync_lock_key},
+                    )
+                    conn.commit()
+            finally:
+                conn.close()
+
     def sync_once(self) -> int:
         self.settings.require_sync_config()
-        with self._lock:
-            cursor = self.cursor()
-            total = 0
-            while True:
-                events = self.client.fetch_events(cursor)
-                events = [e for e in events if int(e["id"]) > cursor]
-                if not events:
-                    break
-                events.sort(key=lambda e: int(e["id"]))
-                for raw in events:
-                    self.ingest(raw)
-                    total += 1
-                cursor = max(int(e["id"]) for e in events)
-                self._set_cursor(cursor)
-                if len(events) < self.settings.page_limit:
-                    break
-            with self.sessions() as session:
-                state = session.get(SyncState, "last_sync_at")
-                stamp = utcnow().isoformat()
-                if state is None:
-                    session.add(SyncState(key="last_sync_at", value=stamp))
-                else:
-                    state.value = stamp
-                session.commit()
-            return total
+        with self._sync_guard() as acquired:
+            if not acquired:
+                log.warning("sync skipped: another writer holds the advisory lock")
+                return 0
+            return self._sync_pages()
+
+    def _sync_pages(self) -> int:
+        cursor = self.cursor()
+        total = 0
+        while True:
+            events = self.client.fetch_events(cursor)
+            events = [e for e in events if int(e["id"]) > cursor]
+            if not events:
+                break
+            events.sort(key=lambda e: int(e["id"]))
+            for raw in events:
+                self.ingest(raw)
+                total += 1
+            cursor = max(int(e["id"]) for e in events)
+            self._set_cursor(cursor)
+            if len(events) < self.settings.page_limit:
+                break
+        with self.sessions() as session:
+            state = session.get(SyncState, "last_sync_at")
+            stamp = utcnow().isoformat()
+            if state is None:
+                session.add(SyncState(key="last_sync_at", value=stamp))
+            else:
+                state.value = stamp
+            session.commit()
+        return total
+
+    def enrich_pending_ledgers(self, limit: int = 100) -> int:
+        if self.ledger_resolver is None:
+            return 0
+        enriched = 0
+        with self.sessions() as session:
+            rows = session.execute(
+                select(RawEvent)
+                .where(
+                    RawEvent.tx_hash != "",
+                    (RawEvent.ledger.is_(None))
+                    | (RawEvent.ledger_closed_at.is_(None)),
+                )
+                .order_by(RawEvent.id)
+                .limit(limit)
+            ).scalars().all()
+            for row in rows:
+                ledger, closed_at = self._ledger_metadata(row.tx_hash)
+                if ledger is None and closed_at is None:
+                    continue
+                row.ledger = ledger or row.ledger
+                row.ledger_closed_at = closed_at or row.ledger_closed_at
+                for trade in session.execute(
+                    select(Trade).where(Trade.event_id == row.id)
+                ).scalars():
+                    trade.ledger = row.ledger
+                    trade.created_at = row.ledger_closed_at or trade.created_at
+                for complete in session.execute(
+                    select(CompleteSet).where(CompleteSet.event_id == row.id)
+                ).scalars():
+                    complete.ledger = row.ledger
+                    complete.created_at = (
+                        row.ledger_closed_at or complete.created_at
+                    )
+                enriched += 1
+            session.commit()
+        return enriched
 
     def ingest(self, raw: dict[str, Any]) -> bool:
         event_id = int(raw["id"])
@@ -95,6 +177,15 @@ class Ingestor:
         event_index = raw.get("event_index")
         ledger = raw.get("ledger") or raw.get("ledger_sequence")
         closed_at = _parse_time(raw.get("ledger_closed_at") or raw.get("closed_at"))
+        if (
+            (ledger is None or closed_at is None)
+            and tx_hash
+            and self.settings.enable_ledger_enrichment
+            and self.ledger_resolver is not None
+        ):
+            resolved_ledger, enriched_at = self._ledger_metadata(tx_hash)
+            ledger = ledger or resolved_ledger
+            closed_at = closed_at or enriched_at
 
         with self.sessions() as session:
             if session.get(RawEvent, event_id) is not None:
@@ -124,6 +215,19 @@ class Ingestor:
             row.processed_at = utcnow()
             session.commit()
             return True
+
+    def _ledger_metadata(
+        self, tx_hash: str
+    ) -> tuple[int | None, datetime | None]:
+        if tx_hash in self._ledger_cache:
+            return self._ledger_cache[tx_hash]
+        try:
+            metadata = self.ledger_resolver.metadata(tx_hash)  # type: ignore[union-attr]
+        except SorobanError as exc:
+            log.warning("ledger enrichment failed for %s: %s", tx_hash, exc)
+            metadata = (None, None)
+        self._ledger_cache[tx_hash] = metadata
+        return metadata
 
     def _apply(
         self, session: Session, event_id: int, name: str, p: dict[str, Any]
@@ -302,6 +406,7 @@ class Ingestor:
                     tx_hash=_tx(session, event_id),
                     ledger=_ledger(session, event_id),
                     event_id=event_id,
+                    created_at=_created_at(session, event_id),
                 )
             )
         self._market(session, mid, event_id=event_id)
@@ -343,6 +448,7 @@ class Ingestor:
                     tx_hash=_tx(session, event_id),
                     ledger=_ledger(session, event_id),
                     event_id=event_id,
+                    created_at=_created_at(session, event_id),
                 )
             )
 
@@ -391,3 +497,8 @@ def _tx(session: Session, event_id: int) -> str:
 def _ledger(session: Session, event_id: int) -> int | None:
     row = session.get(RawEvent, event_id)
     return row.ledger if row else None
+
+
+def _created_at(session: Session, event_id: int) -> datetime:
+    row = session.get(RawEvent, event_id)
+    return row.ledger_closed_at if row and row.ledger_closed_at else utcnow()

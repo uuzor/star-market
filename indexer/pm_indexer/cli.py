@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import time
 
@@ -9,6 +10,8 @@ from .config import Settings
 from .db import build_engine, init_db, session_factory
 from .mercury import MercuryClient
 from .projector import Ingestor
+from .reconcile import Reconciler
+from .soroban import SorobanLedgerResolver, SorobanViewClient
 
 
 def _ingestor(settings: Settings) -> tuple:
@@ -21,15 +24,27 @@ def _ingestor(settings: Settings) -> tuple:
         settings.clob_contract_id,
         settings.page_limit,
     )
-    return engine, Ingestor(settings, client, sessions)
+    resolver = (
+        SorobanLedgerResolver(settings.soroban_rpc_url)
+        if settings.enable_ledger_enrichment
+        else None
+    )
+    return engine, Ingestor(settings, client, sessions, engine, resolver)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Stellar CLOB Mercury indexer")
     parser.add_argument(
-        "command", choices=["init-db", "sync", "serve"], nargs="?", default="serve"
+        "command",
+        choices=["init-db", "sync", "serve", "reconcile", "enrich"],
+        nargs="?",
+        default="serve",
     )
     parser.add_argument("--follow", action="store_true", help="sync continuously")
+    parser.add_argument("--market-id", help="market to reconcile")
+    parser.add_argument("--all", action="store_true", help="reconcile every indexed market")
+    parser.add_argument("--dry-run", action="store_true", help="report drift only")
+    parser.add_argument("--limit", type=int, default=100, help="ledger enrichment batch")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
@@ -50,6 +65,30 @@ def main() -> None:
             if not args.follow:
                 break
             time.sleep(settings.poll_interval)
+        return
+
+    if args.command == "enrich":
+        print(f"enriched {ingestor.enrich_pending_ledgers(max(1, args.limit))} events")
+        return
+
+    if args.command == "reconcile":
+        settings.require_reconcile_config()
+        if not args.all and not args.market_id:
+            parser.error("reconcile requires --market-id or --all")
+        view = SorobanViewClient(
+            settings.clob_contract_id,
+            settings.soroban_rpc_url,
+            settings.stellar_network_passphrase,
+        )
+        reconciler = Reconciler(
+            session_factory(engine), view, dry_run=args.dry_run
+        )
+        report = (
+            reconciler.reconcile_market(args.market_id)
+            if args.market_id
+            else reconciler.reconcile_all()
+        )
+        print(json.dumps(report.as_dict(), indent=2))
         return
 
     app = create_app(settings, engine, run_poller=True)

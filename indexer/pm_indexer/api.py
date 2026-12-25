@@ -20,6 +20,7 @@ from .db import build_engine, init_db, session_factory
 from .mercury import MercuryClient
 from .models import Market, Order, Position, RawEvent, SyncState, Trade
 from .projector import Ingestor
+from .soroban import SorobanLedgerResolver
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +73,12 @@ def create_app(
         settings.clob_contract_id,
         settings.page_limit,
     )
-    ingestor = Ingestor(settings, client, sessions)
+    ledger_resolver = (
+        SorobanLedgerResolver(settings.soroban_rpc_url)
+        if settings.enable_ledger_enrichment
+        else None
+    )
+    ingestor = Ingestor(settings, client, sessions, engine, ledger_resolver)
     poller_enabled = settings.start_poller if run_poller is None else run_poller
 
     async def poll_loop() -> None:
@@ -176,7 +182,7 @@ def create_app(
         last_trade = session.execute(
             select(Trade)
             .where(Trade.market_id == market_id)
-            .order_by(Trade.event_id.desc())
+            .order_by(Trade.ledger.is_(None), Trade.ledger.desc(), Trade.event_id.desc())
             .limit(1)
         ).scalars().first()
         return {
@@ -198,6 +204,7 @@ def create_app(
                     "tx_hash": last_trade.tx_hash,
                     "outcome": last_trade.outcome,
                     "event_id": last_trade.event_id,
+                    "ledger": last_trade.ledger,
                 }
                 if last_trade
                 else None
@@ -215,7 +222,7 @@ def create_app(
         rows = session.execute(
             select(Trade)
             .where(Trade.market_id == market_id)
-            .order_by(Trade.event_id.desc())
+            .order_by(Trade.ledger.is_(None), Trade.ledger.desc(), Trade.event_id.desc())
             .limit(limit)
         ).scalars().all()
         return {

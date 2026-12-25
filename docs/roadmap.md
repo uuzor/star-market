@@ -30,7 +30,7 @@ Finish that before building off-chain services.
 `stellar/contracts/prediction-market`: outcome ledger, split/merge, escrowed
 limit orders, permissionless matching (same-outcome, complete-set mint/merge),
 close/resolve/redeem. 19 tests. No creator fee, no designated MM, no AMM.
-Axelar `execute` and the Mercury indexer/order-book API are wired; next: trusted-relay timelock, contract-view reconciler, optional matcher.
+Axelar `execute`, the Mercury indexer/order-book API, contract-view reconciliation, and Postgres writer locking are wired; next: trusted-relay timelock and an optional matcher.
 
 ## Phase 1 - MVP product (creator pools with real friends, testnet)
 

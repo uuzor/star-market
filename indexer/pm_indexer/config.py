@@ -34,6 +34,10 @@ class Settings:
     webhook_secret: str | None = None
     cors_origins: tuple[str, ...] = ("*",)
     start_poller: bool = True
+    soroban_rpc_url: str = "https://soroban-testnet.stellar.org"
+    stellar_network_passphrase: str = "Test SDF Network ; September 2015"
+    sync_lock_key: int = 0x53544152
+    enable_ledger_enrichment: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -57,6 +61,14 @@ class Settings:
             webhook_secret=os.getenv("MERCURY_WEBHOOK_SECRET"),
             cors_origins=origins or ("*",),
             start_poller=_bool("START_POLLER", True),
+            soroban_rpc_url=os.getenv(
+                "SOROBAN_RPC_URL", "https://soroban-testnet.stellar.org"
+            ).rstrip("/"),
+            stellar_network_passphrase=os.getenv(
+                "STELLAR_NETWORK_PASSPHRASE", "Test SDF Network ; September 2015"
+            ),
+            sync_lock_key=int(os.getenv("SYNC_LOCK_KEY", "0x53544152"), 0),
+            enable_ledger_enrichment=_bool("LEDGER_ENRICHMENT", True),
         )
 
     def require_sync_config(self) -> None:
@@ -67,3 +79,12 @@ class Settings:
             missing.append("MERCURY_AUTH")
         if missing:
             raise RuntimeError(f"missing indexer config: {', '.join(missing)}")
+
+    def require_reconcile_config(self) -> None:
+        missing = []
+        if not self.clob_contract_id:
+            missing.append("CLOB_CONTRACT_ID")
+        if not self.soroban_rpc_url:
+            missing.append("SOROBAN_RPC_URL")
+        if missing:
+            raise RuntimeError(f"missing reconciler config: {', '.join(missing)}")

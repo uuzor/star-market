@@ -10,7 +10,7 @@ escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
 > Status: **testnet-stage prototype, not audited.** EVM: 37 unit + 8 fork.
-> Soroban: 46 settlement + 23 CLOB. Mercury indexer: 16 Python tests. The
+> Soroban: 46 settlement + 23 CLOB. Mercury indexer: 25 Python tests. The
 > settlement relay is verified on Amoy + Stellar testnet; the CLOB and indexer
 > are local/test-only. Do not take real money yet.
 
@@ -34,7 +34,7 @@ stellar/contracts/prediction-market/  Stellar (Soroban, Rust) — main market CL
   src/test.rs                         23 tests (orders, complete sets, close, resolution, Axelar)
 indexer/                              Mercury indexer + order-book API
   pm_indexer/                         XDR decoder, projections, FastAPI, CLI
-  tests/                              16 tests (decode, projections, API, Mercury, webhook)
+  tests/                              25 tests (decode, projections, API, reconciler, lock, ledger)
   README.md                           setup, API, webhook, limits
 docs/relay.md                         design, verified addresses, testnet runbook, risks
 docs/audit.md                         review: fund-loss findings, fixes, residual risks
