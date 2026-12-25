@@ -13,13 +13,15 @@ The optional matcher is the only off-chain service built ahead of that list.
 
 ## Phase 0 - make it safe to run (before outsiders use it)
 
-1. **Keeper/relayer bot.** Call `relayResult` as soon as CTF resolves, verify
-   Axelar delivery, call `bump_market`, alert on failure. With a refund grace, a
-   stalled relay lets the losing side refund at par.
+1. **Keeper/relayer bot.** Done for relay registration, CLOB creation, CTF
+   resolution relay, EVM retries, and alert hooks. Axelar-delivery verification
+   and a manual GMP retry path remain follow-ups. With a refund grace, a stalled
+   relay lets the losing side refund at par.
 2. **Refund grace vs UMA disputes.** Revisit the 72h grace: disputed resolutions
    can take longer. Raise it or make it per-market.
-3. **Curator service.** Fetch Polymarket metadata (end date, outcomes) and set
-   `end_time` + `registerMarket` automatically, with logs. Today this is manual.
+3. **Curator service.** Done in `indexer/pm_indexer/keeper.py`: Gamma metadata,
+   Stellar market creation, relay registration, resolution relay, retries and
+   alerts.
 4. **Limits.** Max stake per market/pool and total TVL caps before an audit.
 5. **Keys.** Multisig owners on both chains; timelock sensitive owner actions.
 6. **Fuzz/invariant tests + CI.** Payout sum <= pool, refund-then-result
@@ -29,10 +31,11 @@ The optional matcher is the only off-chain service built ahead of that list.
 
 `stellar/contracts/prediction-market`: outcome ledger, split/merge, escrowed
 limit orders, permissionless matching (same-outcome, complete-set mint/merge),
-close/resolve/redeem. 26 tests. No creator fee, no designated MM, no AMM.
+close/refund/redeem. 29 tests. No creator fee, no designated MM, no AMM.
 Axelar `execute`, the Mercury indexer/order-book API, contract-view reconciliation,
-Postgres writer locking, fractional amounts, and an optional matcher are wired;
-next: trusted-relay timelock, SEP-41 custody design, fees, and neg-risk.
+Postgres writer locking, fractional amounts, an optional matcher, and the
+keeper/curator are wired; next: trusted-relay timelock, SEP-41 custody design,
+fees, and neg-risk.
 
 ## Phase 1 - MVP product (creator pools with real friends, testnet)
 
@@ -59,9 +62,10 @@ next: trusted-relay timelock, SEP-41 custody design, fees, and neg-risk.
 
 See [contracts-backlog.md](contracts-backlog.md). Completed: EVM pause, gas
 guard, timelocked destination, two-step ownership; Soroban owner rotation, stake
-caps, pool guards and the read-only V2 adapter. Contract work is complete;
-next is the keeper/curator layer. Deferred until a product decision: protocol
-fee, upgradeability, multi-outcome payload, dust sweep.
+caps, pool guards, the read-only V2 adapter, CLOB refund timeouts, and CLOB
+close-time guards. The keeper/curator layer is implemented. Next is the client
+and timelock work. Deferred until a product decision: protocol fee,
+upgradeability, multi-outcome payload, dust sweep.
 
 ## Decisions only you can make
 

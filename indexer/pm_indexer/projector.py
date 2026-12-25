@@ -234,7 +234,11 @@ class Ingestor:
     ) -> None:
         if name == "market_created":
             self._market(
-                session, p["market_id"], close_at=int(p["close_at"]), event_id=event_id
+                session,
+                p["market_id"],
+                close_at=int(p["close_at"]),
+                refund_after=int(p.get("refund_after", 0)),
+                event_id=event_id,
             )
         elif name == "split":
             self._split(session, p, event_id, 1)
@@ -254,7 +258,7 @@ class Ingestor:
             self._complete_set(session, p, event_id, "merge")
         elif name in {"market_resolved", "result_applied"}:
             self._resolve(session, p, event_id)
-        elif name == "redeemed":
+        elif name in {"redeemed", "refunded"}:
             self._redeem(session, p, event_id)
         # paused_set, resolver_set, trusted_relay_set are operational metadata.
 
@@ -263,6 +267,7 @@ class Ingestor:
         session: Session,
         market_id: str,
         close_at: int | None = None,
+        refund_after: int | None = None,
         event_id: int | None = None,
     ) -> Market:
         market = session.get(Market, market_id)
@@ -270,6 +275,7 @@ class Ingestor:
             market = Market(
                 market_id=market_id,
                 close_at=close_at or 0,
+                refund_after=refund_after or 0,
                 resolved=False,
                 yes_supply=0,
                 no_supply=0,
@@ -279,6 +285,8 @@ class Ingestor:
             session.add(market)
         elif close_at and not market.close_at:
             market.close_at = close_at
+        if refund_after and not market.refund_after:
+            market.refund_after = refund_after
         if event_id is not None:
             market.updated_event_id = event_id
         return market

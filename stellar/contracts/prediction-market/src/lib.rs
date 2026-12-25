@@ -24,6 +24,15 @@ const PAYLOAD_VERSION: u8 = 1;
 /// Fixed payload length, must match `src/ResultPayload.sol::LENGTH`.
 const PAYLOAD_LEN: u32 = 43;
 
+/// A market must remain open at least this long after creation. This keeps
+/// same-day and already-decided markets out of the venue.
+const MIN_CLOSE_DELAY: u64 = 24 * 60 * 60;
+/// Reject markets whose close time is more than a year away.
+const MAX_CLOSE_DELAY: u64 = 365 * 24 * 60 * 60;
+/// Refunds cannot start until this long after close, giving the keeper time to
+/// deliver a result. Once this passes, resolution is no longer accepted.
+const REFUND_GRACE: u64 = 7 * 24 * 60 * 60;
+
 const INSTANCE_TTL_THRESHOLD: u32 = 30 * 17_280;
 const INSTANCE_TTL_EXTEND_TO: u32 = 60 * 17_280;
 const PERSISTENT_TTL_THRESHOLD: u32 = 30 * 17_280;
@@ -33,6 +42,9 @@ const PERSISTENT_TTL_EXTEND_TO: u32 = 60 * 17_280;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Market {
     pub close_at: u64,
+    /// First timestamp at which holders can take the 50% refund. Resolution is
+    /// rejected from this timestamp onward.
+    pub refund_after: u64,
     pub resolved: bool,
     pub winning_outcome: u32,
     pub yes_supply: i128,
@@ -107,12 +119,16 @@ pub enum ContractError {
     NotApproved = 30,
     /// Required by the axelar contractimpl migration guard.
     MigrationInProgress = 31,
+    RefundNotOpen = 32,
+    NothingToRefund = 33,
+    RefundWindowOpen = 34,
 }
 
 #[contractevent]
 pub struct MarketCreated {
     pub market_id: BytesN<32>,
     pub close_at: u64,
+    pub refund_after: u64,
 }
 
 #[contractevent]
@@ -190,6 +206,13 @@ pub struct MarketResolved {
 
 #[contractevent]
 pub struct Redeemed {
+    pub market_id: BytesN<32>,
+    pub owner: Address,
+    pub payout: i128,
+}
+
+#[contractevent]
+pub struct Refunded {
     pub market_id: BytesN<32>,
     pub owner: Address,
     pub payout: i128,
@@ -293,10 +316,24 @@ impl PredictionMarket {
         env: &Env,
         market_id: BytesN<32>,
         close_at: u64,
+        refund_after: u64,
     ) -> Result<(), ContractError> {
         read_owner(env).require_auth();
         touch_instance(env);
-        if close_at <= env.ledger().timestamp() {
+        let now = env.ledger().timestamp();
+        let earliest_close = now
+            .checked_add(MIN_CLOSE_DELAY)
+            .ok_or(ContractError::Overflow)?;
+        let latest_close = now
+            .checked_add(MAX_CLOSE_DELAY)
+            .ok_or(ContractError::Overflow)?;
+        if close_at < earliest_close || close_at > latest_close {
+            return Err(ContractError::InvalidClose);
+        }
+        let earliest_refund = close_at
+            .checked_add(REFUND_GRACE)
+            .ok_or(ContractError::Overflow)?;
+        if refund_after < earliest_refund {
             return Err(ContractError::InvalidClose);
         }
         if read_market(env, &market_id).is_some() {
@@ -304,6 +341,7 @@ impl PredictionMarket {
         }
         let market = Market {
             close_at,
+            refund_after,
             resolved: false,
             winning_outcome: VOID_OUTCOME,
             yes_supply: 0,
@@ -314,6 +352,7 @@ impl PredictionMarket {
         MarketCreated {
             market_id,
             close_at,
+            refund_after,
         }
         .publish(env);
         Ok(())
@@ -894,6 +933,46 @@ impl PredictionMarket {
         Ok(payout)
     }
 
+    /// Refund every free YES/NO share at 50% after the resolution deadline.
+    /// Sell orders must be cancelled first so their escrowed shares return to
+    /// the owner. Buy escrow is refunded by cancelling the order.
+    pub fn refund(env: &Env, owner: Address, market_id: BytesN<32>) -> Result<i128, ContractError> {
+        owner.require_auth();
+        touch_instance(env);
+        let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
+        if market.resolved {
+            return Err(ContractError::MarketResolved);
+        }
+        if env.ledger().timestamp() < market.refund_after {
+            return Err(ContractError::RefundNotOpen);
+        }
+
+        let yes = read_balance(env, &market_id, OUTCOME_YES, &owner);
+        let no = read_balance(env, &market_id, OUTCOME_NO, &owner);
+        if yes == 0 && no == 0 {
+            return Err(ContractError::NothingToRefund);
+        }
+
+        let payout = add(yes, no)? / 2;
+        write_balance(env, &market_id, OUTCOME_YES, &owner, 0)?;
+        write_balance(env, &market_id, OUTCOME_NO, &owner, 0)?;
+        market.yes_supply = sub(market.yes_supply, yes)?;
+        market.no_supply = sub(market.no_supply, no)?;
+        market.collateral = sub(market.collateral, payout)?;
+        write_market(env, &market_id, &market);
+        if payout > 0 {
+            usdc(env).transfer(&env.current_contract_address(), &owner, &payout);
+        }
+
+        Refunded {
+            market_id,
+            owner,
+            payout,
+        }
+        .publish(env);
+        Ok(payout)
+    }
+
     // ---------------------------------------------------------------------
     // Views
     // ---------------------------------------------------------------------
@@ -1004,6 +1083,9 @@ fn apply_resolution(env: &Env, market_id: BytesN<32>, outcome: u32) -> Result<()
     }
     if env.ledger().timestamp() < market.close_at {
         return Err(ContractError::TooEarly);
+    }
+    if env.ledger().timestamp() >= market.refund_after {
+        return Err(ContractError::RefundWindowOpen);
     }
     market.resolved = true;
     market.winning_outcome = outcome;

@@ -63,7 +63,7 @@ class Reconciler:
         with self.sessions() as session:
             market = session.get(Market, market_id)
             if market is None:
-                market = Market(market_id=market_id, close_at=0)
+                market = Market(market_id=market_id, close_at=0, refund_after=0)
                 session.add(market)
                 report.repairs += 1
                 report.changes.append(f"market {market_id}: created from chain")
@@ -71,6 +71,7 @@ class Reconciler:
             resolved = bool(chain_market["resolved"])
             expected = {
                 "close_at": int(chain_market["close_at"]),
+                "refund_after": int(chain_market.get("refund_after", 0)),
                 "resolved": resolved,
                 "winning_outcome": (
                     int(chain_market["winning_outcome"]) if resolved else None

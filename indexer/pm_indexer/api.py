@@ -33,6 +33,7 @@ def _market_dict(market: Market) -> dict:
     return {
         "market_id": market.market_id,
         "close_at": market.close_at,
+        "refund_after": market.refund_after,
         "resolved": market.resolved,
         "winning_outcome": market.winning_outcome,
         "yes_supply": market.yes_supply,
@@ -44,7 +45,10 @@ def _market_dict(market: Market) -> dict:
 def _market_status(market: Market, now: int | None = None) -> str:
     if market.resolved:
         return "resolved"
-    if (now or int(time.time())) >= market.close_at:
+    stamp = now or int(time.time())
+    if market.refund_after and stamp >= market.refund_after:
+        return "refundable"
+    if stamp >= market.close_at:
         return "closed"
     return "open"
 

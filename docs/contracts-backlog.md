@@ -33,6 +33,8 @@ items.
 | Complete-set mint/merge | Buy YES + buy NO at sum 1; sell YES + sell NO at sum 1 | Done |
 | Trading halt + resolution + redeem | `close_at`, resolver, void 0.5 | Done |
 | Axelar resolver adapter | Call `execute` from the trusted relay/executor | Done |
+| Refund timeout | 50% refund after a 7-day post-close grace; terminal for resolution | Done |
+| Close-time guard | Minimum 24h lead, maximum 365d horizon | Done |
 | Trusted-relay timelock / two-step owner | Owner-only relay change is a centralization risk | Next |
 | Mercury indexer + API | Contract events → Postgres projections → book/trades/positions | Done |
 | Contract-view reconciler | Repair projection drift against Soroban RPC views | Done |
@@ -41,6 +43,7 @@ items.
 | Goldsky fallback source | Swap provider behind the same raw-event boundary | Deferred |
 | Indexer order book | Bids/asks, last trade, "not started" state | Next |
 | Off-chain matcher | Can call the permissionless match functions | Done (optional keeper) |
+| Keeper/curator | Gamma metadata, relay registration, Stellar market creation, retry, alerts | Done |
 | SEP-41 outcome tokens | External composability; internal ledger today | Deferred (custody/auth design) |
 | Fractional shares | Allow 7-decimal partial amounts | Done |
 | Fees / maker rewards | No creator or protocol fee in the MVP | Deferred (product decision) |

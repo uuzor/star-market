@@ -41,6 +41,21 @@ class Settings:
     matcher_secret: str | None = field(default=None, repr=False)
     matcher_interval: float = 5.0
 
+    gamma_api_url: str = "https://gamma-api.polymarket.com"
+    polygon_rpc_url: str = ""
+    relay_address: str = ""
+    ctf_address: str = ""
+    keeper_evm_private_key: str | None = field(default=None, repr=False)
+    keeper_stellar_secret: str | None = field(default=None, repr=False)
+    keeper_state_path: str = "./keeper-state.json"
+    keeper_alert_webhook: str | None = None
+    keeper_condition_ids: tuple[str, ...] = ()
+    keeper_close_buffer: int = 3_600
+    keeper_refund_grace: int = 7 * 24 * 60 * 60
+    keeper_min_close_delay: int = 24 * 60 * 60
+    keeper_relay_gas_wei: int = 10_000_000_000_000_000
+    keeper_interval: float = 30.0
+
     @classmethod
     def from_env(cls) -> "Settings":
         auth = os.getenv("MERCURY_AUTH", "").strip()
@@ -75,6 +90,44 @@ class Settings:
             matcher_interval=max(
                 1.0, float(os.getenv("MATCHER_INTERVAL_SECONDS", "5"))
             ),
+            gamma_api_url=os.getenv(
+                "GAMMA_API_URL", "https://gamma-api.polymarket.com"
+            ).rstrip("/"),
+            polygon_rpc_url=os.getenv("POLYGON_RPC_URL", "").strip(),
+            relay_address=os.getenv("RELAY_ADDRESS", "").strip(),
+            ctf_address=os.getenv("CTF_ADDRESS", "").strip(),
+            keeper_evm_private_key=(
+                os.getenv("KEEPER_EVM_PRIVATE_KEY", "").strip()
+                or os.getenv("EVM_PRIVATE_KEY", "").strip()
+                or None
+            ),
+            keeper_stellar_secret=(
+                os.getenv("KEEPER_STELLAR_SECRET", "").strip()
+                or os.getenv("STELLAR_SECRET", "").strip()
+                or None
+            ),
+            keeper_state_path=os.getenv("KEEPER_STATE_PATH", "./keeper-state.json").strip(),
+            keeper_alert_webhook=os.getenv("KEEPER_ALERT_WEBHOOK", "").strip() or None,
+            keeper_condition_ids=tuple(
+                c.strip()
+                for c in os.getenv("KEEPER_CONDITION_IDS", "").split(",")
+                if c.strip()
+            ),
+            keeper_close_buffer=max(
+                0, int(os.getenv("KEEPER_CLOSE_BUFFER_SECONDS", "3600"))
+            ),
+            keeper_refund_grace=max(
+                1, int(os.getenv("KEEPER_REFUND_GRACE_SECONDS", "604800"))
+            ),
+            keeper_min_close_delay=max(
+                1, int(os.getenv("KEEPER_MIN_CLOSE_DELAY_SECONDS", "86400"))
+            ),
+            keeper_relay_gas_wei=max(
+                0, int(os.getenv("KEEPER_RELAY_GAS_WEI", "10000000000000000"))
+            ),
+            keeper_interval=max(
+                1.0, float(os.getenv("KEEPER_INTERVAL_SECONDS", "30"))
+            ),
         )
 
     def require_sync_config(self) -> None:
@@ -105,3 +158,23 @@ class Settings:
             missing.append("SOROBAN_RPC_URL")
         if missing:
             raise RuntimeError(f"missing reconciler config: {', '.join(missing)}")
+
+    def require_keeper_config(self) -> None:
+        missing = []
+        for name, value in (
+            ("CLOB_CONTRACT_ID", self.clob_contract_id),
+            ("SOROBAN_RPC_URL", self.soroban_rpc_url),
+            ("POLYGON_RPC_URL", self.polygon_rpc_url),
+            ("RELAY_ADDRESS", self.relay_address),
+            ("CTF_ADDRESS", self.ctf_address),
+            ("KEEPER_EVM_PRIVATE_KEY", self.keeper_evm_private_key),
+            ("KEEPER_STELLAR_SECRET", self.keeper_stellar_secret),
+        ):
+            if not value:
+                missing.append(name)
+        if missing:
+            raise RuntimeError(f"missing keeper config: {', '.join(missing)}")
+        if self.keeper_refund_grace < 7 * 24 * 60 * 60:
+            raise RuntimeError("KEEPER_REFUND_GRACE_SECONDS must be at least 7 days")
+        if self.keeper_min_close_delay < 24 * 60 * 60:
+            raise RuntimeError("KEEPER_MIN_CLOSE_DELAY_SECONDS must be at least 24 hours")

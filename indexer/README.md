@@ -95,6 +95,20 @@ of advancing the same cursor.
 | `LEDGER_ENRICHMENT` | Resolve tx hashes to ledger/time via `getTransaction` |
 | `MATCHER_SECRET` | Optional funded key for the off-chain matcher; never commit |
 | `MATCHER_INTERVAL_SECONDS` | Matcher follow-loop idle interval |
+| `POLYGON_RPC_URL` | Polygon RPC for the relay, CTF reads, and keeper writes |
+| `RELAY_ADDRESS` | Deployed `PolymarketResultRelay` |
+| `CTF_ADDRESS` | Conditional Tokens contract |
+| `KEEPER_EVM_PRIVATE_KEY` | Dedicated Polygon keeper account |
+| `KEEPER_STELLAR_SECRET` | Dedicated Stellar CLOB owner account |
+| `KEEPER_CONDITION_IDS` | Comma-separated Polymarket condition IDs |
+| `GAMMA_API_URL` | Polymarket Gamma API base |
+| `KEEPER_CLOSE_BUFFER_SECONDS` | Close this long before Gamma `endDate` |
+| `KEEPER_REFUND_GRACE_SECONDS` | Refund delay; minimum 7 days |
+| `KEEPER_MIN_CLOSE_DELAY_SECONDS` | Minimum lead; minimum 24 hours |
+| `KEEPER_RELAY_GAS_WEI` | Native gas value sent with `relayResult` |
+| `KEEPER_STATE_PATH` | Retry/audit JSON file |
+| `KEEPER_ALERT_WEBHOOK` | Generic JSON alert webhook |
+| `KEEPER_INTERVAL_SECONDS` | Follow-loop idle interval |
 
 ## Event decoding
 
@@ -112,7 +126,7 @@ For reference, the contract events are:
 
 `market_created`, `split`, `merged`, `outcome_transferred`, `order_placed`,
 `order_cancelled`, `trade_matched`, `complete_set_minted`,
-`complete_set_merged`, `market_resolved`, `redeemed`, `paused_set`,
+`complete_set_merged`, `market_resolved`, `redeemed`, `refunded`, `paused_set`,
 `resolver_set`, `trusted_relay_set`, `result_applied`.
 
 ## Projection rules
@@ -131,8 +145,8 @@ For reference, the contract events are:
   supply/collateral −amount. The escrowed shares are burned; no free balance
   changes.
 - `market_resolved` / `result_applied`: set `resolved` and `winning_outcome`.
-- `redeemed`: zero the owner's balances and reduce supply/collateral by the
-  payout.
+- `redeemed` / `refunded`: zero the owner's balances and reduce
+  supply/collateral by the payout.
 
 `raw_events.id` is the Mercury cursor/id and the idempotency key. Ingestion is
 single-transaction per event: raw row + projection + processed timestamp. A
@@ -187,6 +201,48 @@ network fees and must be funded. A transaction can fail if the book moved after
 the plan was built; failures are returned per market and the next pass
 re-plans. Use `MATCHER_SECRET`; do not reuse the contract owner key.
 
+## Keeper/curator
+
+`pm_indexer/keeper.py` closes the loop from Polymarket metadata to a Stellar
+market and back to resolution:
+
+```text
+Gamma conditionId
+   ├─ create CLOB market on Stellar (close_at, refund_after)
+   ├─ register the CTF condition on the Polygon relay
+   ├─ watch CTF payoutDenominator / payoutNumerators
+   └─ relayResult on Polygon → Axelar → CLOB execute
+```
+
+Run one pass or follow:
+
+```bash
+# one or more Polymarket condition ids
+python -m pm_indexer keeper --condition-id 0xabc... --dry-run
+python -m pm_indexer keeper --condition-id 0xabc...
+
+# all ids from KEEPER_CONDITION_IDS
+python -m pm_indexer keeper --follow
+```
+
+Rules:
+
+- Fetches `conditionId`, `question`, `outcomes`, and `endDate` from Gamma.
+- Only CTF binary markets are accepted; `negRisk` markets are skipped.
+- `close_at = endDate - KEEPER_CLOSE_BUFFER_SECONDS`, and the CLOB still
+  enforces a 24-hour minimum close delay.
+- `refund_after = close_at + KEEPER_REFUND_GRACE_SECONDS`; the CLOB requires at
+  least 7 days.
+- Creates the Stellar market first, then registers the Polygon relay market.
+- Relays only after `close_at`, and never after the refund window opens.
+- On-chain checks are idempotent even if `keeper-state.json` is lost.
+- Failures use bounded exponential retry and POST to `KEEPER_ALERT_WEBHOOK`.
+- Use dedicated funded keys. The config falls back to `EVM_PRIVATE_KEY` and
+  `STELLAR_SECRET` only for local operation.
+
+The keeper is not the UI and does not place orders. It also does not configure
+the CLOB `set_trusted_relay`; that remains an owner setup step.
+
 ## API
 
 ```text
@@ -205,6 +261,7 @@ Book status:
 - `not_started` — market is open but there are no active orders
 - `active` — at least one active order
 - `closed` — `close_at` has passed
+- `refundable` — `refund_after` has passed without a result
 - `resolved` — result has arrived
 
 Prices and share amounts are raw 7-decimal integers. `price_scale` is
@@ -240,7 +297,7 @@ events stay ordered and idempotent. Polling remains the source of truth.
 `init-db` creates:
 
 - `raw_events` — Mercury event envelope, XDR, decoded name/payload
-- `markets` — close time, resolution, supply/collateral
+- `markets` — close time, refund deadline, resolution, supply/collateral
 - `orders` — limit orders with remaining size and status
 - `trades` — same-outcome executions
 - `complete_sets` — buy/buy mint and sell/sell merge activity
@@ -257,7 +314,7 @@ cd indexer
 python -m pytest -q
 ```
 
-31 tests cover:
+43 tests cover:
 
 - Soroban XDR decoding (map data, snake_case topics, malformed input)
 - idempotent ingestion
@@ -272,13 +329,16 @@ python -m pytest -q
 - Soroban RPC view calls, `getTransaction` ledger enrichment, and backfill
 - matcher planning for same-outcome, complete-set mint/merge, self-trade guards,
   and Soroban call construction
+- keeper Gamma parsing, Stellar/relay sequencing, early/late-result guards,
+  idempotence, on-chain recovery, retry backoff, and alerts
 
 ## Live status
 
-The service is implemented and tested, but this workspace had no deployed CLOB
-contract and no Mercury JWT. The reconciliation views and ledger resolver were
-smoke-tested against Stellar testnet RPC using the deployed settlement contract;
-`order()`/`balance()` against a live CLOB remain unverified until deployment.
+The service is implemented and tested. The CLOB is deployed on Stellar testnet
+and the indexer was exercised against it for fractional matching. Mercury is not
+configured in this workspace, so live event ingestion and webhooks remain
+unverified. The keeper's Gamma parser and control flow are tested; a live
+Polygon relay/CTF run still needs funded keeper keys.
 
 ## Known limits
 

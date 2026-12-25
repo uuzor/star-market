@@ -9,6 +9,7 @@ from dataclasses import asdict
 from .api import create_app
 from .config import Settings
 from .db import build_engine, init_db, session_factory
+from .keeper import build_keeper
 from .matcher import OrderBookMatcher, SorobanMatcher
 from .mercury import MercuryClient
 from .projector import Ingestor
@@ -38,14 +39,29 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Stellar CLOB Mercury indexer")
     parser.add_argument(
         "command",
-        choices=["init-db", "sync", "serve", "reconcile", "enrich", "match"],
+        choices=[
+            "init-db",
+            "sync",
+            "serve",
+            "reconcile",
+            "enrich",
+            "match",
+            "keeper",
+        ],
         nargs="?",
         default="serve",
     )
     parser.add_argument("--follow", action="store_true", help="sync continuously")
     parser.add_argument("--market-id", help="market to reconcile or match")
+    parser.add_argument(
+        "--condition-id",
+        action="append",
+        help="Polymarket condition id to curate (repeatable)",
+    )
     parser.add_argument("--all", action="store_true", help="reconcile every indexed market")
-    parser.add_argument("--dry-run", action="store_true", help="report drift only")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="report only; do not submit keeper actions"
+    )
     parser.add_argument("--limit", type=int, default=100, help="ledger enrichment batch")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
@@ -57,6 +73,20 @@ def main() -> None:
         engine = build_engine(settings.database_url)
         init_db(engine)
         print("database initialized")
+        return
+
+    if args.command == "keeper":
+        settings.require_keeper_config()
+        condition_ids = args.condition_id or list(settings.keeper_condition_ids)
+        if not condition_ids:
+            parser.error("keeper requires --condition-id or KEEPER_CONDITION_IDS")
+        keeper = build_keeper(settings, dry_run=args.dry_run)
+        while True:
+            results = keeper.run_once(condition_ids)
+            print(json.dumps([asdict(r) for r in results], indent=2))
+            if not args.follow:
+                break
+            time.sleep(settings.keeper_interval)
         return
 
     engine, ingestor = _ingestor(settings)

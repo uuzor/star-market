@@ -16,6 +16,7 @@ P60 = 6_000_000
 P40 = 4_000_000
 P50 = 5_000_000
 CLOSE_AT = 4_102_444_800  # 2100-01-01
+REFUND_AFTER = CLOSE_AT + 7 * 24 * 60 * 60
 
 _INT128 = {
     "amount",
@@ -29,6 +30,7 @@ _INT128 = {
 _U64 = {
     "order_id",
     "close_at",
+    "refund_after",
     "resolved_at",
     "buy_order_id",
     "sell_order_id",
@@ -87,8 +89,20 @@ def event(event_id: int, name: str, payload: dict, tx: str | None = None) -> dic
     }
 
 
-def market_created(event_id: int, close_at: int = CLOSE_AT) -> dict:
-    return event(event_id, "MarketCreated", {"market_id": MARKET_ID, "close_at": close_at})
+def market_created(
+    event_id: int, close_at: int = CLOSE_AT, refund_after: int = REFUND_AFTER
+) -> dict:
+    return event(
+        event_id,
+        "MarketCreated",
+        {"market_id": MARKET_ID, "close_at": close_at, "refund_after": refund_after},
+    )
+
+
+def refunded(event_id: int, owner: str, payout: int = 10 * SHARE) -> dict:
+    return event(
+        event_id, "Refunded", {"market_id": MARKET_ID, "owner": owner, "payout": payout}
+    )
 
 
 def split(event_id: int, owner: str, amount: int = 10 * SHARE) -> dict:

@@ -14,7 +14,8 @@ use crate::{
 const NOW: u64 = 1_000_000;
 const CHAIN: &str = "polygon-sepolia";
 const RELAY: &str = "0xrelay";
-const CLOSE: u64 = NOW + 10_000;
+const CLOSE: u64 = NOW + 100_000;
+const REFUND_AFTER: u64 = CLOSE + 7 * 24 * 60 * 60;
 const SHARE: i128 = 10_000_000; // 1 USDC / 1 share
 const FUND: i128 = 1_000_000_000; // 100 USDC
 const P40: i128 = 4_000_000;
@@ -83,7 +84,7 @@ impl H {
         self.client.balance(id, &outcome, who)
     }
     fn create(&self, id: &BytesN<32>) {
-        self.client.create_market(id, &CLOSE);
+        self.client.create_market(id, &CLOSE, &REFUND_AFTER);
     }
     fn split(&self, who: &Address, id: &BytesN<32>, amount: i128) {
         self.client.split(who, id, &amount);
@@ -448,12 +449,12 @@ fn test_create_and_order_validation() {
     let id = market_id(&h.env, 14);
     h.create(&id);
     assert_err!(
-        h.client.try_create_market(&id, &CLOSE),
+        h.client.try_create_market(&id, &CLOSE, &REFUND_AFTER),
         ContractError::MarketExists
     );
     let id2 = market_id(&h.env, 15);
     assert_err!(
-        h.client.try_create_market(&id2, &NOW),
+        h.client.try_create_market(&id2, &NOW, &REFUND_AFTER),
         ContractError::InvalidClose
     );
     assert_err!(
@@ -709,4 +710,84 @@ fn test_fractional_buy_escrow_rounds_up() {
     // over-escrow on YES returns to the buyer when the order fills.
     assert_eq!(h.usdc_balance(&h.alice), FUND - 1);
     assert_eq!(h.usdc_balance(&h.bob), FUND - 14);
+}
+
+#[test]
+fn test_create_enforces_close_and_refund_windows() {
+    let h = setup();
+    let id = market_id(&h.env, 16);
+    let too_soon = NOW + 60;
+    assert_err!(
+        h.client
+            .try_create_market(&id, &too_soon, &(too_soon + 7 * 24 * 60 * 60)),
+        ContractError::InvalidClose
+    );
+
+    let too_far = NOW + 365 * 24 * 60 * 60 + 1;
+    assert_err!(
+        h.client
+            .try_create_market(&id, &too_far, &(too_far + 7 * 24 * 60 * 60)),
+        ContractError::InvalidClose
+    );
+
+    let short_grace = CLOSE + 24 * 60 * 60;
+    assert_err!(
+        h.client.try_create_market(&id, &CLOSE, &short_grace),
+        ContractError::InvalidClose
+    );
+}
+
+#[test]
+fn test_refund_after_timeout_pays_half_and_blocks_resolution() {
+    let h = setup();
+    let id = market_id(&h.env, 17);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    h.split(&h.alice, &id, 10 * SHARE);
+    h.client
+        .transfer_outcome(&h.alice, &id, &OUTCOME_YES, &h.bob, &(4 * SHARE));
+
+    assert_err!(
+        h.client.try_refund(&h.alice, &id),
+        ContractError::RefundNotOpen
+    );
+
+    h.advance(REFUND_AFTER);
+    assert_eq!(h.client.refund(&h.alice, &id), 8 * SHARE);
+    assert_eq!(h.client.refund(&h.bob, &id), 2 * SHARE);
+
+    let m = h.client.market(&id).unwrap();
+    assert_eq!(m.yes_supply, 0);
+    assert_eq!(m.no_supply, 0);
+    assert_eq!(m.collateral, 0);
+    assert!(!m.resolved);
+    assert_eq!(h.contract_usdc(), 0);
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 2 * SHARE);
+    assert_eq!(h.usdc_balance(&h.bob), FUND + 2 * SHARE);
+
+    assert_err!(
+        h.client.try_refund(&h.alice, &id),
+        ContractError::NothingToRefund
+    );
+    assert_err!(
+        h.client.try_resolve(&id, &OUTCOME_YES),
+        ContractError::RefundWindowOpen
+    );
+}
+
+#[test]
+fn test_refund_rejects_after_resolution() {
+    let h = setup();
+    let id = market_id(&h.env, 18);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.split(&h.alice, &id, 10 * SHARE);
+    h.advance(CLOSE);
+    h.client.resolve(&id, &OUTCOME_YES);
+
+    assert_err!(
+        h.client.try_refund(&h.alice, &id),
+        ContractError::MarketResolved
+    );
 }

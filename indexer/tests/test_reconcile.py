@@ -11,6 +11,7 @@ class FakeView:
         assert market_id == MARKET_ID
         return {
             "close_at": 4_102_444_800,
+            "refund_after": 4_102_444_800 + 7 * 24 * 60 * 60,
             "resolved": False,
             "winning_outcome": 255,
             "yes_supply": 10 * SHARE,

@@ -15,6 +15,7 @@ from tests.helpers import (
     market_created,
     place,
     redeem,
+    refunded,
     resolve,
     split,
     trade,
@@ -96,6 +97,25 @@ def test_complete_set_mint(ingestor: Ingestor) -> None:
         assert alice is not None and alice.balance == 14 * SHARE
         assert bob is not None and bob.balance == 14 * SHARE
         assert len(sets) == 1
+
+
+def test_refund_projection(ingestor: Ingestor) -> None:
+    for raw in [
+        market_created(1),
+        split(2, ALICE),
+        refunded(3, ALICE, 10 * SHARE),
+    ]:
+        ingestor.ingest(raw)
+
+    with ingestor.sessions() as session:
+        market = session.get(Market, MARKET_ID)
+        yes = session.get(Position, (MARKET_ID, ALICE, 0))
+        no = session.get(Position, (MARKET_ID, ALICE, 1))
+        assert market is not None
+        assert market.yes_supply == 0 and market.no_supply == 0
+        assert market.collateral == 0 and not market.resolved
+        assert yes is not None and yes.balance == 0
+        assert no is not None and no.balance == 0
 
 
 def test_resolve_and_redeem(ingestor: Ingestor) -> None:

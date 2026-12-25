@@ -50,6 +50,7 @@ class Market(Base):
 
     market_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     close_at: Mapped[int] = mapped_column(BigInteger)
+    refund_after: Mapped[int] = mapped_column(BigInteger, default=0)
     resolved: Mapped[bool] = mapped_column(Boolean, default=False)
     winning_outcome: Mapped[int | None] = mapped_column(Integer, nullable=True)
     yes_supply: Mapped[int] = mapped_column(BigInteger, default=0)

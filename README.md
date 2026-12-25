@@ -10,7 +10,7 @@ escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
 > Status: **testnet-stage prototype, not audited.** EVM: 37 unit + 8 fork.
-> Soroban: 46 settlement + 26 CLOB. Mercury indexer: 31 Python tests. The
+> Soroban: 46 settlement + 29 CLOB. Mercury indexer/keeper: 43 Python tests. The
 > settlement relay is verified on Amoy + Stellar testnet. The CLOB is deployed
 > and exercised live on Stellar testnet; the Mercury indexer and matcher are
 > tested locally and against the live CLOB, but Mercury is not configured.
@@ -113,12 +113,36 @@ Network: Stellar testnet (`Test SDF Network ; September 2015`).
 | - | - | - |
 | Test USDC SAC | [`CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY`](https://lab.stellar.org/r/testnet/contract/CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY) | 7 decimals; issuer = deployer |
 | `market-settlement` v2 | [`CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`](https://lab.stellar.org/r/testnet/contract/CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P) | Legacy parimutuel + creator pools; unchanged |
-| `prediction-market` CLOB v3 | [`CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72`](https://lab.stellar.org/r/testnet/contract/CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72) | Fractional amounts + matcher test deployment |
+| `prediction-market` CLOB v4 | [`CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`](https://lab.stellar.org/r/testnet/contract/CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM) | Current ABI: refund + close-time guards |
 | Axelar gateway | `CB2JYOOZPHO43R57TC5PXV22QICKIDC5NKRF62BZG2J6JYFUIQPIAYY3` | External testnet dependency |
 | Axelar gas service | `CCLZOCGHHC6F6JCZHEUP53LDQHRBPPCNRYXOVFZFS3O63OGRC47CKCGV` | External testnet dependency |
 
-The CLOB is the only contract redeployed for the fractional/matcher change.
-Settlement and USDC remain the previously verified deployments.
+The v4 CLOB is the only contract redeployed for the refund/close-guard change.
+Settlement and USDC remain the previously verified deployments. The v3 CLOB
+below is kept as a historical deployment.
+
+### v4: refund and close-time guards (2026-12-25)
+
+Stellar contract `CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`
+([lab.stellar.org](https://lab.stellar.org/r/testnet/contract/CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM)).
+This is the current ABI: `create_market(market_id, close_at, refund_after)` plus
+`refund`.
+
+Test market `cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd`
+with `close_at=1798331137` and `refund_after=1798935937`.
+
+| Step | Transaction |
+| - | - |
+| Upload refund/guard wasm | [`992de5d1…`](https://stellar.expert/explorer/testnet/tx/992de5d1cc203bf0eb5aad55c435aec93320d70b082adc444025a6c9359791c3) |
+| Deploy CLOB v4 | [`c4fd7746…`](https://stellar.expert/explorer/testnet/tx/c4fd77467e9f4ba1730089b89473c0ae42724ee6a51fbe9bed664741d2eb4511) |
+| Create market | [`bd6db258…`](https://stellar.expert/explorer/testnet/tx/bd6db258cdfb6bc561529fec83a5d644f90f801b79095fc2f2cda34619439436) |
+| Split 100,000,000 stroops | [`2314464e…`](https://stellar.expert/explorer/testnet/tx/2314464e1fd034d62aabfbda06ea8f9b4898ace6b7830d12745953b2e36a945d) |
+
+Observed `market()` after split: close `1798331137`, refund `1798935937`,
+collateral `100000000`, YES/NO supply `100000000`. A live `create_market` with a
+60-second close lead was rejected with `Contract(22)` (`InvalidClose`). The full
+refund path is covered by the Rust tests; the live market is deliberately more
+than 24 hours from close, so it cannot be resolved in this run.
 
 ### v3: fractional CLOB + matcher live test (2026-12-25)
 
@@ -184,10 +208,18 @@ Stellar contract `CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`
   ([analysis](docs/polymarket-v2-analysis.md)). No CLOB or order flow.
 - **No short-ending markets.** `MIN_LEAD_TIME = 72h` and
   `MIN_BETTING_WINDOW = 24h` reject 5m/15m and same-day markets at creation.
-- **Late betting.** `close_at` is capped by the curator-set Polymarket end time
-  (`set_market_end`); betting after it reverts, so informed late stakers cannot
-  drain early ones.
-- **Refund path.** `refund_after` protects stakers if no result ever arrives.
+- **Late betting.** The CLOB requires `close_at` to be at least 24 hours after
+  creation and rejects markets ending more than 365 days out. The keeper sets
+  `close_at` one hour before Polymarket's Gamma `endDate`; the contract cannot
+  verify the off-chain result time by itself.
+- **Refund path.** CLOB refunds open 7 days after close. Holders get 50% of
+  every free YES/NO share, which returns 1 USDC per complete set. Active buy
+  and sell orders must be cancelled first so escrow returns to the owner.
+  Resolution is rejected once the refund window opens.
+- **Keeper/curator.** The keeper can register the CTF market on Polygon, create
+  the matching CLOB market on Stellar, watch CTF resolution, submit
+  `relayResult`, retry failures, and POST alerts. It refuses to relay a result
+  before the Stellar close time or after the refund window opens.
 - **CCTP decimals.** If you add cross-chain deposits, CCTP is 6 decimals and
   Stellar USDC is 7.
 - **Legal.** Check betting rules where you launch and Polymarket's terms before
@@ -197,4 +229,6 @@ Stellar contract `CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`
 
 - A CCTP deposit/withdraw rail.
 - Agents as another way to join pools.
-- A UI.
+- A UI or Telegram bot.
+- An on-chain timelock for CLOB resolver/relay changes.
+- Mainnet audit, legal review, and production monitoring.
