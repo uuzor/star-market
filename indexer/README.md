@@ -1,24 +1,25 @@
-# Mercury CLOB indexer
+# CLOB indexer
 
 Stellar-native indexer for `stellar/contracts/prediction-market`, plus the
 read-only order-book API.
 
-## Why Mercury
+## Event source: Soroban RPC by default
 
-Mercury is Stellar/Soroban-native. Its Classic REST API exposes contract events
-by contract ID with cursor paging, and its testnet tier is free. That is a better
-fit than a generic ETL pipeline for this service: no pipeline YAML, no staging
-database, no second vendor SDK to maintain. Goldsky Turbo is still a reasonable
-fallback if we later need full ledger metadata or a Postgres sink managed by the
-provider.
+The default source is Soroban RPC `getEvents`, filtered by `CLOB_CONTRACT_ID`.
+It needs no Mercury account and no JWT. The cursor is a ledger sequence, and
+the source keeps paging until the current head so a page boundary cannot skip
+an event.
 
-Mercury gives us the **firehose**; this service owns the domain projection:
+Mercury Classic remains an optional source for teams that already have access.
+It is not on the critical path: the decoder, projections, API, reconciler,
+matcher, and keeper all work with either source. Mercury webhooks are likewise
+optional; direct RPC polling is the default.
 
 ```text
 prediction-market events
         │
-        ▼
-Mercury Classic: GET /events/by-contract/{id}?cursor=
+        ├── Soroban RPC getEvents (default)
+        └── Mercury Classic REST (optional)
         │  raw topic1..topic10 + data, XDR base64
         ▼
 decoder (stellar-sdk SCVal)
@@ -32,12 +33,11 @@ FastAPI order book + trade history + positions
 
 ## Setup
 
-1. Get Mercury access. Testnet is free; see
-   <https://docs.mercurydata.app/genaral-info/access> (Discord, Telegram, or
-   email). Mainnet is the Builder plan ($79/mo) or Pro ($129/mo for Retroshades).
-2. Copy `.env.example` to `.env` and fill in `MERCURY_AUTH` and
-   `CLOB_CONTRACT_ID`. The contract ID must be the deployed CLOB, not the legacy
-   settlement contract.
+1. Deploy the CLOB and set `CLOB_CONTRACT_ID`. No Mercury signup is required
+   for the default source.
+2. Copy `.env.example` to `.env` and set `CLOB_CONTRACT_ID` and
+   `SOROBAN_RPC_URL`. Leave `EVENT_SOURCE=soroban` unless you deliberately want
+   Mercury.
 3. Install and initialize:
 
 ```bash
@@ -51,13 +51,13 @@ python -m pm_indexer init-db   # .env is loaded automatically
 4. Run one sync, a continuous worker, the API, or a reconciliation pass:
 
 ```bash
-# backfill from cursor 0, then stop
+# backfill from SOROBAN_START_LEDGER (or the lookback window), then stop
 python -m pm_indexer sync
 
 # continuous ingestion
 python -m pm_indexer sync --follow
 
-# API; the default process also polls Mercury
+# API; the default process also polls the configured event source
 python -m pm_indexer serve --port 8080
 
 # compare projections with the contract and repair drift
@@ -79,20 +79,24 @@ of advancing the same cursor.
 
 | Variable | Meaning |
 | - | - |
-| `MERCURY_BASE_URL` | `https://testnet.mercurydata.app/rest` or mainnet |
-| `MERCURY_AUTH` | Full `Authorization` value, or bare JWT |
+| `EVENT_SOURCE` | `soroban` (default) or optional `mercury` |
 | `CLOB_CONTRACT_ID` | Deployed `prediction-market` contract |
 | `DATABASE_URL` | `postgresql+psycopg://...`; default SQLite file |
-| `MERCURY_START_CURSOR` | Backfill start when no cursor is stored |
-| `MERCURY_PAGE_LIMIT` | Events per Mercury request (max 1000) |
+| `SOROBAN_RPC_URL` | Soroban RPC for events, contract views, and enrichment |
+| `SOROBAN_START_LEDGER` | Explicit first ledger; `0` uses the lookback window |
+| `SOROBAN_LOOKBACK_LEDGERS` | Initial lookback when no ledger cursor exists |
+| `SOROBAN_MAX_PAGES` | Max RPC pages per sync (reprocesses the last ledger on cap) |
+| `SOROBAN_PAGE_LIMIT` / `MERCURY_PAGE_LIMIT` | Events per request (max 1000) |
 | `POLL_INTERVAL_SECONDS` | Poller idle interval |
-| `MERCURY_WEBHOOK_SECRET` | HMAC secret for `/webhooks/mercury` |
 | `START_POLLER` | Set `false` for API-only replicas |
 | `CORS_ORIGINS` | Comma-separated UI origins |
-| `SOROBAN_RPC_URL` | Soroban RPC for contract views and ledger enrichment |
 | `STELLAR_NETWORK_PASSPHRASE` | Network passphrase matching the RPC |
 | `SYNC_LOCK_KEY` | Postgres advisory-lock key |
-| `LEDGER_ENRICHMENT` | Resolve tx hashes to ledger/time via `getTransaction` |
+| `LEDGER_ENRICHMENT` | Mercury only: resolve tx hash to ledger/time |
+| `MERCURY_BASE_URL` | Optional Mercury base URL |
+| `MERCURY_AUTH` | Optional Mercury JWT/header |
+| `MERCURY_START_CURSOR` | Optional Mercury backfill cursor |
+| `MERCURY_WEBHOOK_SECRET` | Optional HMAC secret for `/webhooks/mercury` |
 | `MATCHER_SECRET` | Optional funded key for the off-chain matcher; never commit |
 | `MATCHER_INTERVAL_SECONDS` | Matcher follow-loop idle interval |
 | `POLYGON_RPC_URL` | Polygon RPC for the relay, CTF reads, and keeper writes |
@@ -148,17 +152,16 @@ For reference, the contract events are:
 - `redeemed` / `refunded`: zero the owner's balances and reduce
   supply/collateral by the payout.
 
-`raw_events.id` is the Mercury cursor/id and the idempotency key. Ingestion is
-single-transaction per event: raw row + projection + processed timestamp. A
-replayed event is skipped.
+`raw_events.id` is the idempotency key. Soroban RPC events use
+`ledger * 1_000_000 + ordinal-within-ledger`; Mercury events use Mercury's
+event id. Ingestion is single-transaction per event: raw row + projection +
+processed timestamp. A replayed event is skipped.
 
-Mercury Classic does not include a ledger in its documented event response.
-When `LEDGER_ENRICHMENT=true`, the service calls Soroban RPC `getTransaction`
-for each new tx hash, caches the result, and stores `ledger` and
-`ledger_closed_at`. If RPC is unavailable the event still ingests with null
-ledger metadata; trade history falls back to Mercury event ID and ingestion
-time. Set `LEDGER_ENRICHMENT=false` for a pure Mercury backfill when RPC calls
-would be too expensive. Use `enrich` to backfill existing rows later.
+The Soroban RPC source includes `ledger` and `ledger_closed_at`, so it needs no
+enrichment pass. Mercury Classic's documented event response does not include a
+ledger field. When Mercury is selected and `LEDGER_ENRICHMENT=true`, the service
+calls Soroban RPC `getTransaction` for each new tx hash, caches the result, and
+stores the metadata. Use `enrich` to backfill existing rows later.
 
 ## Reconciliation
 
@@ -275,9 +278,10 @@ Example:
 curl "http://localhost:8080/markets/<market_id>/book"
 ```
 
-## Webhooks
+## Optional Mercury webhooks
 
-Create a Mercury webhook for the CLOB contract:
+With `EVENT_SOURCE=soroban`, skip this section. If using Mercury, create a
+webhook for the CLOB contract:
 
 ```bash
 curl -X POST "$MERCURY_BASE_URL/webhooks/new" \
@@ -304,7 +308,7 @@ events stay ordered and idempotent. Polling remains the source of truth.
 - `trades` — same-outcome executions
 - `complete_sets` — buy/buy mint and sell/sell merge activity
 - `positions` — free YES/NO balances per owner
-- `sync_state` — Mercury cursor and last sync time
+- `sync_state` — event-source cursor and last sync time
 
 For production, add Alembic migrations before changing these tables. The current
 schema is intentionally a first deployable projection, not a migration history.
@@ -316,13 +320,14 @@ cd indexer
 python -m pytest -q
 ```
 
-44 tests cover:
+50 tests cover:
 
 - Soroban XDR decoding (map data, snake_case topics, malformed input)
 - idempotent ingestion
 - split/trade/cancel and complete-set mint projections
 - resolve/redeem
-- Mercury auth, cursor, and error handling
+- direct Soroban `getEvents` mapping, ledger cursor, pagination, and empty-head handling
+- optional Mercury auth, cursor, and error handling
 - cursor persistence across syncs
 - book API (`not_started`, `active`, `resolved`)
 - webhook HMAC
@@ -337,18 +342,22 @@ python -m pytest -q
 ## Live status
 
 The service is implemented and tested. The CLOB is deployed on Stellar testnet
-and the indexer was exercised against it for fractional matching. Mercury is not
-configured in this workspace, so live event ingestion and webhooks remain
+and the indexer was exercised against it for fractional matching. Direct
+Soroban RPC ingestion is verified live: it decoded the v4 `market_created`,
+`split`, and `trusted_relay_set` events and projected market `cdcd...` with
+`close_at=1798331137` and `refund_after=1798935937`, without a Mercury JWT.
+Mercury remains optional and unconfigured here, so Mercury webhooks remain
 unverified. A keeper `--dry-run` fetched a live Gamma market and planned
 `close_at=1798775940`, `refund_after=1799380740` without writing. A live Polygon
 relay/CTF run still needs funded keeper keys and a relay registration.
 
 ## Known limits
 
-- Mercury Classic's documented event response does not include a ledger field.
-  `LEDGER_ENRICHMENT=true` resolves it through Soroban RPC and caches the tx
-  metadata; if RPC is unavailable, trades fall back to Mercury event ID and
-  ingestion time.
+- Soroban RPC event retention is provider-dependent. Set `SOROBAN_START_LEDGER`
+  within the provider's retained range; for older history run your own Soroban
+  RPC or use Mercury.
+- Mercury Classic's event response does not include a ledger field when that
+  optional source is used. `LEDGER_ENRICHMENT=true` resolves it through RPC.
 - The reconciler repairs indexed markets, orders, and positions. It does not
   discover orders that never produced an event; use the deployment/backfill
   path for a complete initial state.

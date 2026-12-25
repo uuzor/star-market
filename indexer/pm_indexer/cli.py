@@ -15,28 +15,39 @@ from .mercury import MercuryClient
 from .projector import Ingestor
 from .reconcile import Reconciler
 from .soroban import SorobanLedgerResolver, SorobanViewClient
+from .soroban_events import SorobanEventClient, SorobanIngestor
 
 
 def _ingestor(settings: Settings) -> tuple:
     engine = build_engine(settings.database_url)
     init_db(engine)
     sessions = session_factory(engine)
+    resolver = (
+        SorobanLedgerResolver(settings.soroban_rpc_url)
+        if settings.enable_ledger_enrichment
+        else None
+    )
+    if settings.event_source == "soroban":
+        client = SorobanEventClient(
+            settings.soroban_rpc_url,
+            settings.clob_contract_id,
+            settings.page_limit,
+            settings.soroban_max_pages,
+        )
+        return engine, SorobanIngestor(
+            settings, client, sessions, engine, resolver
+        )
     client = MercuryClient(
         settings.mercury_base_url,
         settings.mercury_auth,
         settings.clob_contract_id,
         settings.page_limit,
     )
-    resolver = (
-        SorobanLedgerResolver(settings.soroban_rpc_url)
-        if settings.enable_ledger_enrichment
-        else None
-    )
     return engine, Ingestor(settings, client, sessions, engine, resolver)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Stellar CLOB Mercury indexer")
+    parser = argparse.ArgumentParser(description="Stellar CLOB indexer")
     parser.add_argument(
         "command",
         choices=[

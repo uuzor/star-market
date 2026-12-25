@@ -32,7 +32,7 @@ The optional matcher is the only off-chain service built ahead of that list.
 `stellar/contracts/prediction-market`: outcome ledger, split/merge, escrowed
 limit orders, permissionless matching (same-outcome, complete-set mint/merge),
 close/refund/redeem. 29 tests. No creator fee, no designated MM, no AMM.
-Axelar `execute`, the Mercury indexer/order-book API, contract-view reconciliation,
+Axelar `execute`, the Soroban RPC indexer/order-book API, contract-view reconciliation,
 Postgres writer locking, fractional amounts, an optional matcher, and the
 keeper/curator are wired; next: trusted-relay timelock, SEP-41 custody design,
 fees, and neg-risk.

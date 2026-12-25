@@ -36,10 +36,10 @@ items.
 | Refund timeout | 50% refund after a 7-day post-close grace; terminal for resolution | Done |
 | Close-time guard | Minimum 24h lead, maximum 365d horizon | Done |
 | Trusted-relay timelock / two-step owner | Owner-only relay change is a centralization risk | Next |
-| Mercury indexer + API | Contract events → Postgres projections → book/trades/positions | Done |
+| Soroban RPC indexer + API | `getEvents` → Postgres projections → book/trades/positions; no vendor JWT | Done |
 | Contract-view reconciler | Repair projection drift against Soroban RPC views | Done |
 | Postgres advisory lock | Prevent multiple sync writers from sharing a cursor | Done |
-| Mercury ledger enrichment | Resolve tx → ledger/close time via Soroban RPC | Done |
+| Optional Mercury source | Hosted event feed and webhook trigger beside the default RPC source | Done |
 | Goldsky fallback source | Swap provider behind the same raw-event boundary | Deferred |
 | Indexer order book | Bids/asks, last trade, "not started" state | Next |
 | Off-chain matcher | Can call the permissionless match functions | Done (optional keeper) |

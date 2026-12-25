@@ -21,6 +21,7 @@ from .mercury import MercuryClient
 from .models import Market, Order, Position, RawEvent, SyncState, Trade
 from .projector import Ingestor
 from .soroban import SorobanLedgerResolver
+from .soroban_events import SorobanEventClient, SorobanIngestor
 
 log = logging.getLogger(__name__)
 
@@ -71,18 +72,29 @@ def create_app(
     engine = engine or build_engine(settings.database_url)
     init_db(engine)
     sessions: sessionmaker = session_factory(engine)
-    client = MercuryClient(
-        settings.mercury_base_url,
-        settings.mercury_auth,
-        settings.clob_contract_id,
-        settings.page_limit,
-    )
     ledger_resolver = (
         SorobanLedgerResolver(settings.soroban_rpc_url)
         if settings.enable_ledger_enrichment
         else None
     )
-    ingestor = Ingestor(settings, client, sessions, engine, ledger_resolver)
+    if settings.event_source == "soroban":
+        client = SorobanEventClient(
+            settings.soroban_rpc_url,
+            settings.clob_contract_id,
+            settings.page_limit,
+            settings.soroban_max_pages,
+        )
+        ingestor = SorobanIngestor(
+            settings, client, sessions, engine, ledger_resolver
+        )
+    else:
+        client = MercuryClient(
+            settings.mercury_base_url,
+            settings.mercury_auth,
+            settings.clob_contract_id,
+            settings.page_limit,
+        )
+        ingestor = Ingestor(settings, client, sessions, engine, ledger_resolver)
     poller_enabled = settings.start_poller if run_poller is None else run_poller
 
     async def poll_loop() -> None:
@@ -90,13 +102,20 @@ def create_app(
             try:
                 await asyncio.to_thread(ingestor.sync_once)
             except Exception:
-                log.exception("Mercury sync failed")
+                log.exception("event sync failed")
             await asyncio.sleep(settings.poll_interval)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         task = None
-        if poller_enabled and settings.clob_contract_id and settings.mercury_auth:
+        has_source = bool(
+            settings.clob_contract_id
+            and (
+                settings.event_source == "soroban"
+                or settings.mercury_auth
+            )
+        )
+        if poller_enabled and has_source:
             task = asyncio.create_task(poll_loop())
         try:
             yield
@@ -128,12 +147,19 @@ def create_app(
     @app.get("/health")
     def health(session: Session = Depends(get_session)) -> dict:
         last_event = session.execute(select(func.max(RawEvent.id))).scalar()
-        cursor = session.get(SyncState, "mercury_cursor")
+        cursor_key = getattr(ingestor, "cursor_key", "mercury_cursor")
+        cursor = session.get(SyncState, cursor_key)
+        mercury_cursor = session.get(SyncState, "mercury_cursor")
+        soroban_ledger = session.get(SyncState, "soroban_ledger")
         last_sync = session.get(SyncState, "last_sync_at")
         return {
             "status": "ok",
+            "event_source": settings.event_source,
             "last_event_id": last_event,
-            "mercury_cursor": int(cursor.value) if cursor else None,
+            "cursor_key": cursor_key,
+            "cursor": int(cursor.value) if cursor else None,
+            "mercury_cursor": int(mercury_cursor.value) if mercury_cursor else None,
+            "soroban_ledger": int(soroban_ledger.value) if soroban_ledger else None,
             "last_sync_at": last_sync.value if last_sync else None,
             "mercury_base_url": settings.mercury_base_url,
         }

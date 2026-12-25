@@ -33,6 +33,8 @@ SIDE_SELL = 1
 
 
 class Ingestor:
+    cursor_key = CURSOR_KEY
+
     def __init__(
         self,
         settings: Settings,
@@ -51,16 +53,26 @@ class Ingestor:
 
     def cursor(self) -> int:
         with self.sessions() as session:
-            state = session.get(SyncState, CURSOR_KEY)
+            state = session.get(SyncState, self.cursor_key)
             return int(state.value) if state else self.settings.start_cursor
 
     def _set_cursor(self, cursor: int) -> None:
         with self.sessions() as session:
-            state = session.get(SyncState, CURSOR_KEY)
+            state = session.get(SyncState, self.cursor_key)
             if state is None:
-                session.add(SyncState(key=CURSOR_KEY, value=str(cursor)))
+                session.add(SyncState(key=self.cursor_key, value=str(cursor)))
             else:
                 state.value = str(cursor)
+            session.commit()
+
+    def _mark_synced(self) -> None:
+        with self.sessions() as session:
+            state = session.get(SyncState, "last_sync_at")
+            stamp = utcnow().isoformat()
+            if state is None:
+                session.add(SyncState(key="last_sync_at", value=stamp))
+            else:
+                state.value = stamp
             session.commit()
 
     @contextmanager
@@ -117,14 +129,7 @@ class Ingestor:
             self._set_cursor(cursor)
             if len(events) < self.settings.page_limit:
                 break
-        with self.sessions() as session:
-            state = session.get(SyncState, "last_sync_at")
-            stamp = utcnow().isoformat()
-            if state is None:
-                session.add(SyncState(key="last_sync_at", value=stamp))
-            else:
-                state.value = stamp
-            session.commit()
+        self._mark_synced()
         return total
 
     def enrich_pending_ledgers(self, limit: int = 100) -> int:

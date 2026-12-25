@@ -10,11 +10,11 @@ escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
 > Status: **testnet-stage prototype, not audited.** EVM: 37 unit + 8 fork.
-> Soroban: 46 settlement + 29 CLOB. Mercury indexer/keeper: 44 Python tests. The
+> Soroban: 46 settlement + 29 CLOB. Indexer/keeper: 50 Python tests. The
 > settlement relay is verified on Amoy + Stellar testnet. The CLOB is deployed
-> and exercised live on Stellar testnet; the Mercury indexer and matcher are
-> tested locally and against the live CLOB, but Mercury is not configured.
-> Do not take real money yet.
+> and exercised live on Stellar testnet; the indexer defaults to direct Soroban
+> RPC events (no Mercury JWT) and the matcher is tested locally and against the
+> live CLOB. Do not take real money yet.
 
 ## Layout
 
@@ -33,10 +33,10 @@ stellar/contracts/market-settlement/  Stellar (Soroban, Rust) — legacy parimut
   src/test.rs                         46 tests (settlement, edge cases, pools, policies)
 stellar/contracts/prediction-market/  Stellar (Soroban, Rust) — main market CLOB
   src/lib.rs                          outcome ledger + split/merge + escrowed orders + matching + resolve/redeem
-  src/test.rs                         26 tests (orders, fractional amounts, complete sets, close, resolution, Axelar)
-indexer/                              Mercury indexer + order-book API
+  src/test.rs                         29 tests (orders, fractional amounts, complete sets, close, refund, resolution, Axelar)
+indexer/                              event indexer + order-book API
   pm_indexer/                         XDR decoder, projections, FastAPI, CLI
-  tests/                              31 tests (decode, projections, API, reconciler, lock, ledger, matcher)
+  tests/                              50 tests (decode, RPC events, projections, API, reconciler, lock, ledger, matcher)
   README.md                           setup, API, webhook, limits
 docs/relay.md                         design, verified addresses, testnet runbook, risks
 docs/audit.md                         review: fund-loss findings, fixes, residual risks
@@ -62,8 +62,9 @@ docs/prediction-market-clob.md        CLOB model, matching cases, invariants, MV
 - No orders means no secondary market; the UI can show "not started".
 
 No creator fee, no AMM, optional off-chain matcher, fractional orders, binary only.
-The read-only book/trades/positions API is in `indexer/` and uses Mercury
-Classic; an empty book returns `not_started`.
+The read-only book/trades/positions API is in `indexer/` and uses Soroban RPC
+`getEvents` by default; Mercury Classic is optional. An empty book returns
+`not_started`.
 See [prediction-market-clob.md](docs/prediction-market-clob.md) and
 [indexer/README.md](indexer/README.md).
 
@@ -171,8 +172,9 @@ Observed: 1.5-share same-outcome match through the matcher produced
 collateral to 75,000,000, then sell/sell and free merge reduced it to
 65,000,000. After YES resolution the two redeems paid 34,000,000 and
 31,000,000, and the market ended with zero collateral and zero supplies.
-The matcher read synthetic DB rows containing the live order IDs because no
-Mercury JWT was available; the submission and all contract calls were live.
+The matcher read synthetic DB rows containing the live order IDs; the
+submission and all contract calls were live. The current indexer no longer
+needs a Mercury JWT because it reads Soroban RPC events directly.
 
 ### v2: hardened contract + creator pool (2026-12-25)
 

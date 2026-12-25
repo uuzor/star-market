@@ -25,12 +25,16 @@ def _bool(name: str, default: bool) -> bool:
 @dataclass(frozen=True)
 class Settings:
     database_url: str = "sqlite:///./pm_indexer.db"
+    event_source: str = "soroban"
     mercury_base_url: str = "https://testnet.mercurydata.app/rest"
     mercury_auth: str = ""
     clob_contract_id: str = ""
     page_limit: int = 200
     poll_interval: float = 3.0
     start_cursor: int = 0
+    soroban_start_ledger: int = 0
+    soroban_lookback_ledgers: int = 17_280
+    soroban_max_pages: int = 100
     webhook_secret: str | None = None
     cors_origins: tuple[str, ...] = ("*",)
     start_poller: bool = True
@@ -65,16 +69,39 @@ class Settings:
         origins = tuple(
             o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()
         )
+        source = os.getenv("EVENT_SOURCE", "soroban").strip().lower()
+        if source not in {"soroban", "mercury"}:
+            raise ValueError("EVENT_SOURCE must be 'soroban' or 'mercury'")
+        page_limit = max(
+            1,
+            min(
+                1000,
+                int(
+                    os.getenv(
+                        "SOROBAN_PAGE_LIMIT",
+                        os.getenv("MERCURY_PAGE_LIMIT", "200"),
+                    )
+                ),
+            ),
+        )
         return cls(
             database_url=os.getenv("DATABASE_URL", "sqlite:///./pm_indexer.db"),
+            event_source=source,
             mercury_base_url=os.getenv(
                 "MERCURY_BASE_URL", "https://testnet.mercurydata.app/rest"
             ).rstrip("/"),
             mercury_auth=auth,
             clob_contract_id=os.getenv("CLOB_CONTRACT_ID", "").strip(),
-            page_limit=max(1, min(1000, int(os.getenv("MERCURY_PAGE_LIMIT", "200")))),
+            page_limit=page_limit,
             poll_interval=max(1.0, float(os.getenv("POLL_INTERVAL_SECONDS", "3"))),
             start_cursor=max(0, int(os.getenv("MERCURY_START_CURSOR", "0"))),
+            soroban_start_ledger=max(
+                0, int(os.getenv("SOROBAN_START_LEDGER", "0"))
+            ),
+            soroban_lookback_ledgers=max(
+                1, int(os.getenv("SOROBAN_LOOKBACK_LEDGERS", "17280"))
+            ),
+            soroban_max_pages=max(1, int(os.getenv("SOROBAN_MAX_PAGES", "100"))),
             webhook_secret=os.getenv("MERCURY_WEBHOOK_SECRET"),
             cors_origins=origins or ("*",),
             start_poller=_bool("START_POLLER", True),
@@ -134,7 +161,10 @@ class Settings:
         missing = []
         if not self.clob_contract_id:
             missing.append("CLOB_CONTRACT_ID")
-        if not self.mercury_auth:
+        if self.event_source == "soroban":
+            if not self.soroban_rpc_url:
+                missing.append("SOROBAN_RPC_URL")
+        elif not self.mercury_auth:
             missing.append("MERCURY_AUTH")
         if missing:
             raise RuntimeError(f"missing indexer config: {', '.join(missing)}")
