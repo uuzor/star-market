@@ -1,0 +1,134 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    Integer,
+    JSON,
+    String,
+    Text,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class RawEvent(Base):
+    __tablename__ = "raw_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    contract_id: Mapped[str] = mapped_column(String(64), index=True)
+    tx_hash: Mapped[str] = mapped_column(String(64), index=True)
+    event_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ledger: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    ledger_closed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    topics: Mapped[list] = mapped_column(JSON)
+    data: Mapped[str] = mapped_column(Text)
+    event_name: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    ingested_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class Market(Base):
+    __tablename__ = "markets"
+
+    market_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    close_at: Mapped[int] = mapped_column(BigInteger)
+    resolved: Mapped[bool] = mapped_column(Boolean, default=False)
+    winning_outcome: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    yes_supply: Mapped[int] = mapped_column(BigInteger, default=0)
+    no_supply: Mapped[int] = mapped_column(BigInteger, default=0)
+    collateral: Mapped[int] = mapped_column(BigInteger, default=0)
+    created_event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    updated_event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class Order(Base):
+    __tablename__ = "orders"
+
+    order_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    market_id: Mapped[str] = mapped_column(String(64), index=True)
+    owner: Mapped[str] = mapped_column(String(64), index=True)
+    outcome: Mapped[int] = mapped_column(Integer)
+    side: Mapped[int] = mapped_column(Integer)
+    price: Mapped[int] = mapped_column(BigInteger)
+    original_amount: Mapped[int] = mapped_column(BigInteger)
+    remaining: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    created_event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    updated_event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class Trade(Base):
+    __tablename__ = "trades"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    market_id: Mapped[str] = mapped_column(String(64), index=True)
+    outcome: Mapped[int] = mapped_column(Integer)
+    buy_order_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    sell_order_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    price: Mapped[int] = mapped_column(BigInteger)
+    amount: Mapped[int] = mapped_column(BigInteger)
+    tx_hash: Mapped[str] = mapped_column(String(64))
+    ledger: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    event_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CompleteSet(Base):
+    __tablename__ = "complete_sets"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), index=True)
+    market_id: Mapped[str] = mapped_column(String(64), index=True)
+    yes_order_id: Mapped[int] = mapped_column(BigInteger)
+    no_order_id: Mapped[int] = mapped_column(BigInteger)
+    amount: Mapped[int] = mapped_column(BigInteger)
+    tx_hash: Mapped[str] = mapped_column(String(64))
+    ledger: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    event_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Position(Base):
+    __tablename__ = "positions"
+
+    market_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner: Mapped[str] = mapped_column(String(64), primary_key=True)
+    outcome: Mapped[int] = mapped_column(Integer, primary_key=True)
+    balance: Mapped[int] = mapped_column(BigInteger, default=0)
+    updated_event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class SyncState(Base):
+    __tablename__ = "sync_state"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )

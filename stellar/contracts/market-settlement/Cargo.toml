@@ -1,0 +1,16 @@
+[package]
+name = "market-settlement"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+stellar-axelar-std = { workspace = true, features = ["derive"] }
+stellar-axelar-gateway = { workspace = true, features = ["library"] }
+
+[dev-dependencies]
+stellar-axelar-std = { workspace = true, features = ["derive", "testutils"] }
+stellar-axelar-gateway = { workspace = true, features = ["library", "testutils"] }

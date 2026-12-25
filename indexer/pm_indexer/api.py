@@ -1,0 +1,295 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import logging
+import time
+from collections import defaultdict
+from contextlib import asynccontextmanager, suppress
+from typing import Iterator
+
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import func, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from .config import Settings
+from .db import build_engine, init_db, session_factory
+from .mercury import MercuryClient
+from .models import Market, Order, Position, RawEvent, SyncState, Trade
+from .projector import Ingestor
+
+log = logging.getLogger(__name__)
+
+PRICE_SCALE = 10_000_000
+SIDE_BUY = 0
+SIDE_SELL = 1
+
+
+def _market_dict(market: Market) -> dict:
+    return {
+        "market_id": market.market_id,
+        "close_at": market.close_at,
+        "resolved": market.resolved,
+        "winning_outcome": market.winning_outcome,
+        "yes_supply": market.yes_supply,
+        "no_supply": market.no_supply,
+        "collateral": market.collateral,
+    }
+
+
+def _market_status(market: Market, now: int | None = None) -> str:
+    if market.resolved:
+        return "resolved"
+    if (now or int(time.time())) >= market.close_at:
+        return "closed"
+    return "open"
+
+
+def _levels(orders: list[Order], outcome: int, side: int, depth: int, desc: bool):
+    totals: dict[int, int] = defaultdict(int)
+    for order in orders:
+        if order.outcome == outcome and order.side == side and order.remaining > 0:
+            totals[order.price] += order.remaining
+    rows = sorted(totals.items(), key=lambda item: item[0], reverse=desc)[:depth]
+    return [{"price": price, "amount": amount} for price, amount in rows]
+
+
+def create_app(
+    settings: Settings | None = None,
+    engine: Engine | None = None,
+    run_poller: bool | None = None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    engine = engine or build_engine(settings.database_url)
+    init_db(engine)
+    sessions: sessionmaker = session_factory(engine)
+    client = MercuryClient(
+        settings.mercury_base_url,
+        settings.mercury_auth,
+        settings.clob_contract_id,
+        settings.page_limit,
+    )
+    ingestor = Ingestor(settings, client, sessions)
+    poller_enabled = settings.start_poller if run_poller is None else run_poller
+
+    async def poll_loop() -> None:
+        while True:
+            try:
+                await asyncio.to_thread(ingestor.sync_once)
+            except Exception:
+                log.exception("Mercury sync failed")
+            await asyncio.sleep(settings.poll_interval)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        task = None
+        if poller_enabled and settings.clob_contract_id and settings.mercury_auth:
+            task = asyncio.create_task(poll_loop())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+    app = FastAPI(
+        title="Stellar CLOB indexer",
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.ingestor = ingestor
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    def get_session() -> Iterator[Session]:
+        with sessions() as session:
+            yield session
+
+    @app.get("/health")
+    def health(session: Session = Depends(get_session)) -> dict:
+        last_event = session.execute(select(func.max(RawEvent.id))).scalar()
+        cursor = session.get(SyncState, "mercury_cursor")
+        last_sync = session.get(SyncState, "last_sync_at")
+        return {
+            "status": "ok",
+            "last_event_id": last_event,
+            "mercury_cursor": int(cursor.value) if cursor else None,
+            "last_sync_at": last_sync.value if last_sync else None,
+            "mercury_base_url": settings.mercury_base_url,
+        }
+
+    @app.get("/markets")
+    def list_markets(
+        limit: int = Query(50, ge=1, le=200),
+        offset: int = Query(0, ge=0),
+        session: Session = Depends(get_session),
+    ) -> dict:
+        rows = session.execute(
+            select(Market).order_by(Market.created_at.desc()).offset(offset).limit(limit)
+        ).scalars().all()
+        now = int(time.time())
+        return {
+            "markets": [
+                {**_market_dict(m), "status": _market_status(m, now)} for m in rows
+            ]
+        }
+
+    @app.get("/markets/{market_id}")
+    def get_market(
+        market_id: str, session: Session = Depends(get_session)
+    ) -> dict:
+        market = session.get(Market, market_id)
+        if market is None:
+            raise HTTPException(status_code=404, detail="market not found")
+        return {**_market_dict(market), "status": _market_status(market)}
+
+    @app.get("/markets/{market_id}/book")
+    def get_book(
+        market_id: str,
+        depth: int = Query(20, ge=1, le=100),
+        session: Session = Depends(get_session),
+    ) -> dict:
+        market = session.get(Market, market_id)
+        if market is None:
+            raise HTTPException(status_code=404, detail="market not found")
+        orders = session.execute(
+            select(Order).where(
+                Order.market_id == market_id,
+                Order.status == "open",
+                Order.remaining > 0,
+            )
+        ).scalars().all()
+        now = int(time.time())
+        status = _market_status(market, now)
+        if status == "open":
+            status = "active" if orders else "not_started"
+        last_trade = session.execute(
+            select(Trade)
+            .where(Trade.market_id == market_id)
+            .order_by(Trade.event_id.desc())
+            .limit(1)
+        ).scalars().first()
+        return {
+            "market": _market_dict(market),
+            "status": status,
+            "price_scale": PRICE_SCALE,
+            "yes": {
+                "bids": _levels(orders, 0, SIDE_BUY, depth, desc=True),
+                "asks": _levels(orders, 0, SIDE_SELL, depth, desc=False),
+            },
+            "no": {
+                "bids": _levels(orders, 1, SIDE_BUY, depth, desc=True),
+                "asks": _levels(orders, 1, SIDE_SELL, depth, desc=False),
+            },
+            "last_trade": (
+                {
+                    "price": last_trade.price,
+                    "amount": last_trade.amount,
+                    "tx_hash": last_trade.tx_hash,
+                    "outcome": last_trade.outcome,
+                    "event_id": last_trade.event_id,
+                }
+                if last_trade
+                else None
+            ),
+        }
+
+    @app.get("/markets/{market_id}/trades")
+    def get_trades(
+        market_id: str,
+        limit: int = Query(50, ge=1, le=200),
+        session: Session = Depends(get_session),
+    ) -> dict:
+        if session.get(Market, market_id) is None:
+            raise HTTPException(status_code=404, detail="market not found")
+        rows = session.execute(
+            select(Trade)
+            .where(Trade.market_id == market_id)
+            .order_by(Trade.event_id.desc())
+            .limit(limit)
+        ).scalars().all()
+        return {
+            "price_scale": PRICE_SCALE,
+            "trades": [
+                {
+                    "id": t.id,
+                    "outcome": t.outcome,
+                    "price": t.price,
+                    "amount": t.amount,
+                    "buy_order_id": t.buy_order_id,
+                    "sell_order_id": t.sell_order_id,
+                    "tx_hash": t.tx_hash,
+                    "ledger": t.ledger,
+                    "event_id": t.event_id,
+                }
+                for t in rows
+            ],
+        }
+
+    @app.get("/orders/{order_id}")
+    def get_order(order_id: int, session: Session = Depends(get_session)) -> dict:
+        order = session.get(Order, order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail="order not found")
+        return {
+            "order_id": order.order_id,
+            "market_id": order.market_id,
+            "owner": order.owner,
+            "outcome": order.outcome,
+            "side": order.side,
+            "price": order.price,
+            "original_amount": order.original_amount,
+            "remaining": order.remaining,
+            "status": order.status,
+            "price_scale": PRICE_SCALE,
+        }
+
+    @app.get("/positions/{market_id}/{owner}")
+    def get_position(
+        market_id: str, owner: str, session: Session = Depends(get_session)
+    ) -> dict:
+        if session.get(Market, market_id) is None:
+            raise HTTPException(status_code=404, detail="market not found")
+        rows = session.execute(
+            select(Position).where(
+                Position.market_id == market_id, Position.owner == owner
+            )
+        ).scalars().all()
+        balances = {str(p.outcome): p.balance for p in rows}
+        return {
+            "market_id": market_id,
+            "owner": owner,
+            "yes": balances.get("0", 0),
+            "no": balances.get("1", 0),
+            "share_scale": PRICE_SCALE,
+        }
+
+    @app.post("/webhooks/mercury", status_code=202)
+    async def mercury_webhook(
+        request: Request, background_tasks: BackgroundTasks
+    ) -> dict:
+        if not settings.webhook_secret:
+            raise HTTPException(status_code=503, detail="webhook secret not configured")
+        body = await request.body()
+        signature = request.headers.get("X-Mercury-Signature", "")
+        expected = hmac.new(
+            settings.webhook_secret.encode(), body, hashlib.sha256
+        ).hexdigest()
+        if not signature or not hmac.compare_digest(signature, expected):
+            raise HTTPException(status_code=401, detail="invalid signature")
+        # Mercury's webhook payload is a convenience signal. Pull by cursor so
+        # events are applied in ledger/id order and cannot be applied twice.
+        background_tasks.add_task(ingestor.sync_once)
+        return {"accepted": True}
+
+    return app

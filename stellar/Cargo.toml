@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["contracts/market-settlement", "contracts/prediction-market"]
+
+[workspace.dependencies]
+stellar-axelar-std = { version = "2.0.1" }
+stellar-axelar-gateway = { version = "2.0.1" }
+
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+lto = true
+codegen-units = 1
+panic = "abort"

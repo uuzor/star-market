@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # production images can supply real env vars only
+    load_dotenv = None
+
+if load_dotenv is not None:
+    from pathlib import Path
+
+    load_dotenv()
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = "sqlite:///./pm_indexer.db"
+    mercury_base_url: str = "https://testnet.mercurydata.app/rest"
+    mercury_auth: str = ""
+    clob_contract_id: str = ""
+    page_limit: int = 200
+    poll_interval: float = 3.0
+    start_cursor: int = 0
+    webhook_secret: str | None = None
+    cors_origins: tuple[str, ...] = ("*",)
+    start_poller: bool = True
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        auth = os.getenv("MERCURY_AUTH", "").strip()
+        if not auth:
+            key = os.getenv("MERCURY_API_KEY", "").strip()
+            auth = f"Bearer {key}" if key else ""
+        origins = tuple(
+            o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()
+        )
+        return cls(
+            database_url=os.getenv("DATABASE_URL", "sqlite:///./pm_indexer.db"),
+            mercury_base_url=os.getenv(
+                "MERCURY_BASE_URL", "https://testnet.mercurydata.app/rest"
+            ).rstrip("/"),
+            mercury_auth=auth,
+            clob_contract_id=os.getenv("CLOB_CONTRACT_ID", "").strip(),
+            page_limit=max(1, min(1000, int(os.getenv("MERCURY_PAGE_LIMIT", "200")))),
+            poll_interval=max(1.0, float(os.getenv("POLL_INTERVAL_SECONDS", "3"))),
+            start_cursor=max(0, int(os.getenv("MERCURY_START_CURSOR", "0"))),
+            webhook_secret=os.getenv("MERCURY_WEBHOOK_SECRET"),
+            cors_origins=origins or ("*",),
+            start_poller=_bool("START_POLLER", True),
+        )
+
+    def require_sync_config(self) -> None:
+        missing = []
+        if not self.clob_contract_id:
+            missing.append("CLOB_CONTRACT_ID")
+        if not self.mercury_auth:
+            missing.append("MERCURY_AUTH")
+        if missing:
+            raise RuntimeError(f"missing indexer config: {', '.join(missing)}")
