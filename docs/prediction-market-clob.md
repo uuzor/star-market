@@ -4,6 +4,12 @@ Status: main-market foundation implemented in
 `stellar/contracts/prediction-market`. No creator fees, no designated market
 maker, no AMM, and an optional off-chain matcher.
 
+Live testnet deployment (2026-12-25):
+`CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72`. The live smoke
+test covered fractional split, matcher-driven same-outcome matching,
+complete-set mint/merge, cancel, transfer, merge, resolve, and redeem. See the
+root README for transaction hashes.
+
 ## Model
 
 - Binary market: YES and NO shares.

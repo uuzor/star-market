@@ -11,8 +11,10 @@ market not started". The original parimutuel path remains as legacy.
 
 > Status: **testnet-stage prototype, not audited.** EVM: 37 unit + 8 fork.
 > Soroban: 46 settlement + 26 CLOB. Mercury indexer: 31 Python tests. The
-> settlement relay is verified on Amoy + Stellar testnet; the CLOB and indexer
-> are local/test-only. Do not take real money yet.
+> settlement relay is verified on Amoy + Stellar testnet. The CLOB is deployed
+> and exercised live on Stellar testnet; the Mercury indexer and matcher are
+> tested locally and against the live CLOB, but Mercury is not configured.
+> Do not take real money yet.
 
 ## Layout
 
@@ -102,6 +104,35 @@ Security review and residual risks are in [docs/audit.md](docs/audit.md).
 
 Live Amoy + Stellar-testnet runs. Explorer bases:
 `https://stellar.expert/explorer/testnet/tx/` and `https://amoy.polygonscan.com/tx/`.
+
+### v3: fractional CLOB + matcher live test (2026-12-25)
+
+Stellar contract `CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72`
+([lab.stellar.org](https://lab.stellar.org/r/testnet/contract/CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72)).
+Test market `e23a10fa307df45e1e7d6dc5f79308dc043f948829717acd78b007e73eb37a51`
+resolved YES.
+
+| Step | Transaction |
+| - | - |
+| Upload fractional CLOB wasm | [`48f332a3…`](https://stellar.expert/explorer/testnet/tx/48f332a3447bc2524cb53fd3877cb80cdc76e99b18f5fe58976ac09627aa4941) |
+| Deploy CLOB | [`c66ff23d…`](https://stellar.expert/explorer/testnet/tx/c66ff23d1c65172b23256adb4968cdee5cba5e4ddcb275b7dac45af079cfbcc2) |
+| Create market | [`42ee4ba1…`](https://stellar.expert/explorer/testnet/tx/42ee4ba17e7020c03ba407a6c0250668e6feb49479dd3064bcecc5d33c84709c) |
+| Matcher `match_orders` (1.5 shares) | [`eb4876de…`](https://stellar.expert/explorer/testnet/tx/eb4876de84bda4b294ea4e4df3719ead9821504f341c7833ac01952112a68b31) |
+| `match_buy_orders` complete-set mint | [`0904a745…`](https://stellar.expert/explorer/testnet/tx/0904a7450b28bb9c02828e1f03b74e27106c83e60682a85d78b38957a6433f73) |
+| `match_sell_orders` complete-set merge | [`146ca7fc…`](https://stellar.expert/explorer/testnet/tx/146ca7fcf9837d8f5e235d67558d5f283a8a2126edb90d8aebae01c119b27465) |
+| `transfer_outcome` (0.1 share) | [`6f313310…`](https://stellar.expert/explorer/testnet/tx/6f313310e1610772454e5a90f8ba828efd6b3364d285542737f02e254107bb1c) |
+| `merge` (0.5 shares) | [`3c70f247…`](https://stellar.expert/explorer/testnet/tx/3c70f2473628862047ab234b36a1ab4c422bcc1cf7634d32b416555a0cc7a99d) |
+| Resolve YES | [`fc5c9483…`](https://stellar.expert/explorer/testnet/tx/fc5c948337f013100c6cecfe3cde6e6f0cbb83784d143f1314e16bd661fb7e62) |
+| Redeem Alice (34 shares) | [`74dce998…`](https://stellar.expert/explorer/testnet/tx/74dce998e42d75a9d587c8c6f1cb1624b4386086515e75f252a31fc8705c4c43) |
+| Redeem Bob (31 shares) | [`9c7dbd73…`](https://stellar.expert/explorer/testnet/tx/9c7dbd73261594cb178e5ca54967548fbe6a1017971984b2bbeac073186a67eb) |
+
+Observed: 1.5-share same-outcome match through the matcher produced
+45,000,000 / 15,000,000 YES balances; fractional complete-set mint moved
+collateral to 75,000,000, then sell/sell and free merge reduced it to
+65,000,000. After YES resolution the two redeems paid 34,000,000 and
+31,000,000, and the market ended with zero collateral and zero supplies.
+The matcher read synthetic DB rows containing the live order IDs because no
+Mercury JWT was available; the submission and all contract calls were live.
 
 ### v2: hardened contract + creator pool (2026-12-25)
 
