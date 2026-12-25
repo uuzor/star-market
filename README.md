@@ -105,6 +105,21 @@ Security review and residual risks are in [docs/audit.md](docs/audit.md).
 Live Amoy + Stellar-testnet runs. Explorer bases:
 `https://stellar.expert/explorer/testnet/tx/` and `https://amoy.polygonscan.com/tx/`.
 
+### Deployed testnet contracts
+
+Network: Stellar testnet (`Test SDF Network ; September 2015`).
+
+| Contract | Address | Notes |
+| - | - | - |
+| Test USDC SAC | [`CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY`](https://lab.stellar.org/r/testnet/contract/CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY) | 7 decimals; issuer = deployer |
+| `market-settlement` v2 | [`CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`](https://lab.stellar.org/r/testnet/contract/CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P) | Legacy parimutuel + creator pools; unchanged |
+| `prediction-market` CLOB v3 | [`CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72`](https://lab.stellar.org/r/testnet/contract/CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72) | Fractional amounts + matcher test deployment |
+| Axelar gateway | `CB2JYOOZPHO43R57TC5PXV22QICKIDC5NKRF62BZG2J6JYFUIQPIAYY3` | External testnet dependency |
+| Axelar gas service | `CCLZOCGHHC6F6JCZHEUP53LDQHRBPPCNRYXOVFZFS3O63OGRC47CKCGV` | External testnet dependency |
+
+The CLOB is the only contract redeployed for the fractional/matcher change.
+Settlement and USDC remain the previously verified deployments.
+
 ### v3: fractional CLOB + matcher live test (2026-12-25)
 
 Stellar contract `CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72`
