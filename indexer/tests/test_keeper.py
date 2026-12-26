@@ -166,6 +166,31 @@ def test_relays_resolved_ctf_result(tmp_path) -> None:
     assert alerts.events[0][0] == "market_relayed"
 
 
+def test_relays_result_after_gamma_closes(tmp_path) -> None:
+    metadata = FakeMetadata()
+    relay = FakeRelay()
+    ctf = FakeCTF()
+    keeper = _keeper(tmp_path, metadata=metadata, relay=relay, ctf=ctf)
+
+    keeper.run_once([CID])  # create and register while open
+    metadata.market = PolymarketMarket(
+        condition_id=CID,
+        question="Resolved market",
+        outcomes=("Yes", "No"),
+        end_date=VALID_END,
+        version="v1",
+        active=False,
+        closed=True,
+    )
+    ctf.value = 1
+    keeper.clock = lambda: int(VALID_END.timestamp())
+
+    result = keeper.run_once([CID])[0]
+
+    assert result.status == "relayed"
+    assert relay.relay_calls == [CID]
+
+
 def test_skips_market_that_closes_too_soon(tmp_path) -> None:
     metadata = FakeMetadata(
         PolymarketMarket(

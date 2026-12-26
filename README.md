@@ -10,11 +10,12 @@ escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
 > Status: **testnet-stage prototype, not audited.** EVM: 37 unit + 8 fork.
-> Soroban: 46 settlement + 29 CLOB. Indexer/keeper: 50 Python tests. The
+> Soroban: 46 settlement + 29 CLOB. Indexer/keeper: 51 Python tests. The
 > settlement relay is verified on Amoy + Stellar testnet. The CLOB is deployed
 > and exercised live on Stellar testnet; the indexer defaults to direct Soroban
-> RPC events (no Mercury JWT) and the matcher is tested locally and against the
-> live CLOB. Do not take real money yet.
+> RPC events (no Mercury JWT), the production frontend reads its live markets,
+> and the keeper has created and registered a real Gamma market. Settlement is
+> armed and time-gated by the CLOB close. Do not take real money yet.
 
 ## Layout
 
@@ -169,15 +170,19 @@ trusted relay, which is an immediate owner call.
 | Deploy Amoy relay → CLOB v4 | [`0x0B08fb08…`](https://amoy.polygonscan.com/address/0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8) (tx [`7d356520…`](https://amoy.polygonscan.com/tx/7d3565201ca247ef0347f175f20c2d28c86aab20b454bad3ca6216871316e079)) |
 | CLOB `set_trusted_relay("polygon-sepolia", 0x0B08…)` | [`6055c082…`](https://stellar.expert/explorer/testnet/tx/6055c08257e51cd7a3e5870e5fbf38b583bda49eec719d5968eaf021beca0119) |
 | Mock CTF condition set (2 slots) | [`e3e6b3eb…`](https://amoy.polygonscan.com/tx/e3e6b3eb9144fe35f2aa4370097c934ea61f82fa1c3121c613581de7222f0d86) |
+| Mock CTF result seeded NO | [`d205149b…`](https://amoy.polygonscan.com/tx/d205149bd53653c8a909858878c4c59788001afa0cad18194c45095f26754dcb) |
 | Keeper created CLOB market | [`3b81e63a…`](https://stellar.expert/explorer/testnet/tx/3b81e63a2fd7a712111d009e8e61ee921176bc64eff4479909ffab5f0243a05d) |
 | Keeper registered relay market | [`8f96bb1e…`](https://amoy.polygonscan.com/tx/8f96bb1e9dd4c1e68850a5aed6bacf6dea761f47aa7ac1988839df8239ed5d3c) |
 
 Keeper condition: `0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3`
 (real Gamma market, V1 CTF, non-neg-risk). CLOB market closes at
 `1798466400` (2026-12-28 14:00 UTC) and refunds open at `1799071200`.
-Registration on the relay is confirmed. The keeper is running in follow mode;
-it refuses to relay before close, so the first possible Axelar delivery is
-after 2026-12-28 14:00 UTC.
+Registration on the relay is confirmed. The Amoy mock CTF result was seeded as
+NO (`setPayout(1, 1)`) to exercise the time-gated settlement path; this is a
+testnet fixture, not a claim about the real outcome. The keeper is running in
+follow mode and currently reports
+`CTF result is available before the Stellar close time`, so the first possible
+Axelar delivery is after 2026-12-28 14:00 UTC.
 
 ### v3: fractional CLOB + matcher live test (2026-12-25)
 

@@ -391,12 +391,14 @@ class Keeper:
             )
         if market.neg_risk:
             raise KeeperSkip("neg-risk markets are not supported")
-        if not market.active or market.closed:
-            raise KeeperSkip("Polymarket market is not active")
 
         state = self.store.get(cid)
         now = self.clock()
         if state is None or state.close_at == 0:
+            # Gamma marks resolved markets inactive/closed. That must not block
+            # settlement of a market the curator already created.
+            if not market.active or market.closed:
+                raise KeeperSkip("Polymarket market is not active")
             close_at = int(market.end_date.timestamp()) - self.close_buffer
             if close_at < now + self.min_close_delay:
                 raise KeeperSkip(

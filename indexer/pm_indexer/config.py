@@ -57,7 +57,7 @@ class Settings:
     keeper_close_buffer: int = 3_600
     keeper_refund_grace: int = 7 * 24 * 60 * 60
     keeper_min_close_delay: int = 24 * 60 * 60
-    keeper_relay_gas_wei: int = 10_000_000_000_000_000
+    keeper_relay_gas_wei: int = 50_000_000_000_000_000
     keeper_interval: float = 30.0
 
     @classmethod
@@ -150,7 +150,7 @@ class Settings:
                 1, int(os.getenv("KEEPER_MIN_CLOSE_DELAY_SECONDS", "86400"))
             ),
             keeper_relay_gas_wei=max(
-                0, int(os.getenv("KEEPER_RELAY_GAS_WEI", "10000000000000000"))
+                0, int(os.getenv("KEEPER_RELAY_GAS_WEI", "50000000000000000"))
             ),
             keeper_interval=max(
                 1.0, float(os.getenv("KEEPER_INTERVAL_SECONDS", "30"))

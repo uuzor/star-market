@@ -354,10 +354,12 @@ Mercury webhooks remain unverified.
 
 The keeper has run against live services: it fetched a real Gamma market,
 created the matching CLOB market, and registered the condition on the Amoy
-relay. That market closes on 2026-12-28 14:00 UTC. The keeper remains in
-`--follow` mode, so it will relay the CTF result through Axelar after close and
-before the refund window. Settlement cannot be exercised earlier because the
-CLOB rejects results before `close_at`.
+relay. That market closes on 2026-12-28 14:00 UTC. The Amoy mock CTF result is
+pre-seeded as NO to exercise the time-gated settlement path; the real Gamma
+outcome is not known yet. The keeper remains in `--follow` mode and currently
+skips the early result, so it will relay through Axelar after close and before
+the refund window. Settlement cannot be exercised earlier because the CLOB
+rejects results before `close_at`.
 
 Current live testnet wiring:
 
