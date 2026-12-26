@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronDown, Menu, Search, Wallet, X } from "lucide-react";
 import { categories } from "../data";
@@ -7,12 +7,56 @@ import { Logo } from "./Logo";
 
 export function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [search, setSearch] = useState("");
+  const [moreOpen, setMoreOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const activeCategoryRef = useRef<HTMLButtonElement>(null);
+  const categoryNavRef = useRef<HTMLElement>(null);
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
-  const activeCategory = params.get("category") ?? "Trending";
-  const { address, open, disconnect } = useWallet();
+  const rawQuery = params.get("q") ?? "";
+  const rawCategory = params.get("category");
+  const [search, setSearch] = useState(rawQuery);
+  const activeCategory =
+    location.pathname === "/" && categories.includes(rawCategory as (typeof categories)[number])
+      ? (rawCategory as (typeof categories)[number])
+      : null;
+  const { address, balance, kind, network, open, disconnect } = useWallet();
+  const networkLabel =
+    kind === "demo" ? "Stellar testnet · demo" : network.toUpperCase() === "TESTNET" ? "Stellar testnet" : network;
+
+  const categoryPath = (category: string) => {
+    const next = new URLSearchParams();
+    if (category !== "Trending") next.set("category", category);
+    if (rawQuery) next.set("q", rawQuery);
+    const query = next.toString();
+    return query ? `/?${query}` : "/";
+  };
+
+  useEffect(() => {
+    setSearch(rawQuery);
+  }, [rawQuery]);
+
+  useEffect(() => {
+    const active = activeCategoryRef.current;
+    const nav = categoryNavRef.current;
+    if (!active || !nav) return;
+    const activeRect = active.getBoundingClientRect();
+    const navRect = nav.getBoundingClientRect();
+    nav.scrollLeft += activeRect.left - navRect.left - nav.clientWidth / 2 + activeRect.width / 2;
+  }, [activeCategory]);
+
+  useEffect(() => {
+    const focusSearch = (event: KeyboardEvent) => {
+      if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      event.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
+  }, []);
 
   const searchSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -51,6 +95,7 @@ export function Header() {
           <form className="search-box" onSubmit={searchSubmit} role="search">
             <Search size={17} />
             <input
+              ref={searchRef}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Search markets, teams, topics…"
@@ -60,13 +105,20 @@ export function Header() {
           </form>
 
           <div className="header-actions">
-            <span className="network-pill">
-              <i /> Stellar testnet <ChevronDown size={13} />
-            </span>
+            <button className="network-pill" onClick={open} title="Wallet network">
+              <i /> {networkLabel} <ChevronDown size={13} />
+            </button>
             {address ? (
-              <button className="wallet-connected" onClick={disconnect} title="Disconnect demo wallet">
+              <button
+                className="wallet-connected"
+                onClick={disconnect}
+                title={kind === "freighter" && balance !== null ? `${balance.toFixed(2)} USDC · disconnect` : "Disconnect wallet"}
+              >
                 <i />
                 {address.slice(0, 5)}…{address.slice(-4)}
+                {kind === "freighter" && balance !== null && (
+                  <span className="wallet-connected__balance">{balance.toFixed(2)}</span>
+                )}
               </button>
             ) : (
               <button className="button button--dark wallet-button" onClick={open}>
@@ -79,20 +131,30 @@ export function Header() {
 
       <div className="header-categories">
         <div className="header-inner header-inner--categories">
-          <nav className="category-nav" aria-label="Market categories">
+          <nav ref={categoryNavRef} className="category-nav" aria-label="Market categories">
             {categories.map((category) => (
               <button
                 key={category}
+                ref={activeCategory === category ? activeCategoryRef : undefined}
                 className={activeCategory === category ? "category-link category-link--active" : "category-link"}
-                onClick={() => navigate(category === "Trending" ? "/" : `/?category=${category}`)}
+                onClick={() => navigate(categoryPath(category))}
               >
                 {category}
               </button>
             ))}
           </nav>
-          <button className="category-more">
-            More <ChevronDown size={13} />
-          </button>
+          <div className="category-more-wrap">
+            <button className="category-more" onClick={() => setMoreOpen((value) => !value)} aria-expanded={moreOpen}>
+              More <ChevronDown size={13} />
+            </button>
+            {moreOpen && (
+              <div className="category-more-menu">
+                <button onClick={() => { setMoreOpen(false); navigate("/pools"); }}>Creator pools</button>
+                <a href="/#how-it-works" onClick={() => setMoreOpen(false)}>How it works</a>
+                <a href="https://github.com/uuzor/star-market" target="_blank" rel="noreferrer">Build on Stellar</a>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -111,9 +173,10 @@ export function Header() {
             {categories.map((category) => (
               <button
                 key={category}
+                className={activeCategory === category ? "mobile-nav__active" : ""}
                 onClick={() => {
                   setMenuOpen(false);
-                  navigate(category === "Trending" ? "/" : `/?category=${category}`);
+                  navigate(categoryPath(category));
                 }}
               >
                 {category}

@@ -12,28 +12,37 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { activity, categories, featured, markets, pools } from "../data";
+import { activity, categories, categoryInfo, featured, markets, pools } from "../data";
 import { compact } from "../lib/format";
-import { fetchApiMarkets } from "../lib/api";
+import { fetchLiveMarkets } from "../lib/api";
 import { MarketCard } from "../components/MarketCard";
 import { MarketMark } from "../components/MarketMark";
 import { ProbabilityChart } from "../components/ProbabilityChart";
 import { Ticker } from "../components/Ticker";
+import type { Market } from "../types";
 
 type Sort = "volume" | "closing" | "new";
 
 export function HomePage() {
   const [params] = useSearchParams();
-  const query = (params.get("q") ?? "").trim().toLowerCase();
-  const category = params.get("category") ?? "Trending";
+  const searchTerm = (params.get("q") ?? "").trim();
+  const query = searchTerm.toLowerCase();
+  const rawCategory = params.get("category") ?? "Trending";
+  const category = categories.includes(rawCategory as (typeof categories)[number])
+    ? (rawCategory as (typeof categories)[number])
+    : "Trending";
   const [sort, setSort] = useState<Sort>("volume");
   const [liveCount, setLiveCount] = useState<number | null>(null);
+  const [liveMarkets, setLiveMarkets] = useState<Market[]>([]);
 
   useEffect(() => {
     let cancelled = false;
-    fetchApiMarkets()
-      .then((rows) => {
-        if (!cancelled) setLiveCount(rows.length);
+    fetchLiveMarkets(9)
+      .then(({ markets: rows, total }) => {
+        if (!cancelled) {
+          setLiveMarkets(rows);
+          setLiveCount(total);
+        }
       })
       .catch(() => {
         if (!cancelled) setLiveCount(null);
@@ -43,11 +52,16 @@ export function HomePage() {
     };
   }, []);
 
+  const allMarkets = useMemo(() => {
+    const ids = new Set(markets.map((market) => market.id));
+    return [...markets, ...liveMarkets.filter((market) => !ids.has(market.id))];
+  }, [liveMarkets]);
+
   const filtered = useMemo(() => {
     const inCategory =
       category === "Trending"
-        ? markets
-        : markets.filter((market) => market.category === category);
+        ? allMarkets
+        : allMarkets.filter((market) => market.category === category);
     const searched = query
       ? inCategory.filter((market) =>
           [market.title, market.shortTitle, market.category, ...(market.tags ?? [])]
@@ -61,10 +75,31 @@ export function HomePage() {
       if (sort === "new") return b.change - a.change;
       return b.volume - a.volume;
     });
-  }, [category, query, sort]);
+  }, [allMarkets, category, query, sort]);
 
-  const hero = featured[0] ?? markets[0];
-  const sideMarkets = markets.filter((market) => market.id !== hero.id).slice(0, 4);
+  const categoryPath = (item: (typeof categories)[number]) => {
+    const next = new URLSearchParams();
+    if (item !== "Trending") next.set("category", item);
+    if (searchTerm) next.set("q", searchTerm);
+    const query = next.toString();
+    return query ? `/?${query}` : "/";
+  };
+  const categoryCounts = useMemo(
+    () =>
+      Object.fromEntries(
+        categories.map((item) => [
+          item,
+          item === "Trending" ? allMarkets.length : allMarkets.filter((market) => market.category === item).length,
+        ]),
+      ) as Record<(typeof categories)[number], number>,
+    [allMarkets],
+  );
+  const scopedMarkets =
+    category === "Trending" ? allMarkets : allMarkets.filter((market) => market.category === category);
+  const railMarkets = query ? filtered : scopedMarkets;
+  const hero =
+    (query ? filtered[0] : category === "Trending" ? featured[0] : scopedMarkets[0]) ?? featured[0] ?? allMarkets[0];
+  const sideMarkets = railMarkets.filter((market) => market.id !== hero.id).slice(0, 4);
 
   return (
     <div className="home-page">
@@ -75,7 +110,7 @@ export function HomePage() {
           <article className="hero-market">
             <div className="hero-market__main">
               <div className="hero-kicker">
-                <span className="live-label"><i /> LIVE</span>
+                {hero.live && <span className="live-label"><i /> LIVE</span>}
                 <span>{hero.eyebrow}</span>
                 <span className="hero-kicker__dot">·</span>
                 <span>{hero.closeLabel}</span>
@@ -114,26 +149,52 @@ export function HomePage() {
           </article>
 
           <aside className="hero-rail">
-            <div className="rail-card rail-card--signal">
-              <div className="rail-heading">
-                <span className="eyebrow">THE SIGNAL</span>
-                <span className="rail-live"><i /> LIVE</span>
+            {sideMarkets.length > 0 ? (
+              <div className="rail-card rail-card--signal">
+                <div className="rail-heading">
+                  <span className="eyebrow">THE SIGNAL</span>
+                  <span className="rail-live"><i /> LIVE</span>
+                </div>
+                <h2>What the market is watching</h2>
+                <div className="signal-list">
+                  {sideMarkets.slice(0, 3).map((market) => (
+                    <Link key={market.id} to={`/market/${market.id}`} className="signal-row">
+                      <MarketMark mark={market.mark} size="sm" />
+                      <span>
+                        <strong>{market.shortTitle}</strong>
+                        <small>{market.category} · {market.closeLabel}</small>
+                      </span>
+                      <b>{market.yes}%</b>
+                    </Link>
+                  ))}
+                </div>
+                <Link to="/" className="text-link">Browse all markets <ArrowRight size={14} /></Link>
               </div>
-              <h2>What the market is watching</h2>
-              <div className="signal-list">
-                {sideMarkets.slice(0, 3).map((market) => (
-                  <Link key={market.id} to={`/market/${market.id}`} className="signal-row">
-                    <MarketMark mark={market.mark} size="sm" />
-                    <span>
-                      <strong>{market.shortTitle}</strong>
-                      <small>{market.category} · {market.closeLabel}</small>
-                    </span>
-                    <b>{market.yes}%</b>
-                  </Link>
-                ))}
+            ) : query ? (
+              <div className="rail-card rail-card--signal">
+                <div className="rail-heading">
+                  <span className="eyebrow">SEARCH</span>
+                  <span className="rail-count">{filtered.length} {filtered.length === 1 ? "match" : "matches"}</span>
+                </div>
+                <h2>“{searchTerm.toUpperCase()}”</h2>
+                <p className="rail-copy">
+                  {category === "Trending" ? "Matching markets across every category." : `Matching markets in ${category}.`}
+                </p>
+                <Link to="/" className="text-link">Clear search <ArrowRight size={14} /></Link>
               </div>
-              <Link to="/" className="text-link">Browse all markets <ArrowRight size={14} /></Link>
-            </div>
+            ) : (
+              <div className="rail-card rail-card--signal">
+                <div className="rail-heading">
+                  <span className="eyebrow">CATEGORY</span>
+                  <span className="rail-count">
+                    {categoryCounts[category]} {categoryCounts[category] === 1 ? "market" : "markets"}
+                  </span>
+                </div>
+                <h2>{category === "Trending" ? "Across every category" : category}</h2>
+                <p className="rail-copy">{categoryInfo[category].description}</p>
+                <Link to="/" className="text-link">Browse all markets <ArrowRight size={14} /></Link>
+              </div>
+            )}
 
             <div className="rail-card rail-card--pool">
               <div className="pool-orb"><Sparkles size={21} /></div>
@@ -157,10 +218,19 @@ export function HomePage() {
           <div className="section-heading">
             <div>
               <div className="section-kicker"><Flame size={14} /> DISCOVER</div>
-              <h2 id="all-markets-heading">{query ? `Results for “${query}”` : category === "Trending" ? "All markets" : category}</h2>
+              <h2 id="all-markets-heading">
+                {query ? `Results for “${query}”` : category === "Trending" ? "All markets" : `${category} markets`}
+              </h2>
+              <p className="category-description">
+                {query
+                  ? `Matching markets in ${category === "Trending" ? "every category" : category}.`
+                  : categoryInfo[category].description}
+              </p>
             </div>
             <div className="section-controls">
-              <span className="live-index">{liveCount !== null ? `${liveCount} on-chain` : "Testnet preview"}</span>
+              <span className="live-index">
+                {liveCount !== null ? `${liveCount} on-chain · ${liveMarkets.length} loaded` : "Testnet preview"}
+              </span>
               <div className="sort-control">
                 <span>Sort</span>
                 <select value={sort} onChange={(event) => setSort(event.target.value as Sort)} aria-label="Sort markets">
@@ -176,10 +246,12 @@ export function HomePage() {
             {categories.map((item) => (
               <Link
                 key={item}
-                to={item === "Trending" ? "/" : `/?category=${item}`}
+                to={categoryPath(item)}
                 className={category === item ? "filter-chip filter-chip--active" : "filter-chip"}
+                aria-current={category === item ? "page" : undefined}
               >
                 {item}
+                <span className="filter-count">{categoryCounts[item]}</span>
               </Link>
             ))}
             <span className="filter-divider" />
@@ -195,7 +267,10 @@ export function HomePage() {
               <SearchX size={30} />
               <h3>No markets found</h3>
               <p>Try a different topic, team, or category.</p>
-              <Link to="/" className="button button--dark">Clear filters</Link>
+              <div className="empty-actions">
+                <Link to="/" className="button button--dark">Clear filters</Link>
+                {category !== "Trending" && <Link to="/" className="button button--ghost">Browse all markets</Link>}
+              </div>
             </div>
           )}
         </section>

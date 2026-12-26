@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, Info, Wallet } from "lucide-react";
 import type { Market } from "../types";
 import { payoutFor, sharesFor } from "../lib/format";
@@ -14,23 +14,39 @@ export function TradeTicket({ market, initialOutcome = 0 }: TradeTicketProps) {
   const [outcomeIndex, setOutcomeIndex] = useState(initialOutcome);
   const [amount, setAmount] = useState("25");
   const [submitted, setSubmitted] = useState(false);
-  const { address, open } = useWallet();
+  const { address, balance, balanceLoading, kind, open } = useWallet();
   const outcome = market.outcomes[outcomeIndex];
+
+  useEffect(() => {
+    setOutcomeIndex(initialOutcome);
+  }, [initialOutcome]);
   const value = Number.parseFloat(amount) || 0;
   const shares = useMemo(() => sharesFor(value, outcome.price), [value, outcome.price]);
   const payout = useMemo(() => payoutFor(value, outcome.price), [value, outcome.price]);
+  const chainBalance = kind === "freighter" ? balance : null;
+  const insufficient = chainBalance !== null && value > chainBalance;
+  const balanceLabel = !address
+    ? "Wallet not connected"
+    : kind === "demo"
+      ? "Demo preview"
+      : balanceLoading
+        ? "Reading USDC…"
+        : chainBalance === null
+          ? "USDC unavailable"
+          : `${chainBalance.toFixed(2)} USDC`;
 
   const submit = () => {
     if (!address) {
       open();
       return;
     }
+    if (insufficient) return;
     setSubmitted(true);
     window.setTimeout(() => setSubmitted(false), 3200);
   };
 
   return (
-    <aside className="trade-ticket">
+    <aside className="trade-ticket" id="trade">
       <div className="trade-ticket__topline">
         <div className="segmented">
           {(["Buy", "Sell"] as const).map((item) => (
@@ -69,7 +85,7 @@ export function TradeTicket({ market, initialOutcome = 0 }: TradeTicketProps) {
       <div className="amount-block">
         <div className="amount-label">
           <span>Amount</span>
-          <span className="balance-label">Balance $0.00</span>
+          <span className="balance-label">Balance {balanceLabel}</span>
         </div>
         <div className="amount-input-wrap">
           <span>$</span>
@@ -87,7 +103,12 @@ export function TradeTicket({ market, initialOutcome = 0 }: TradeTicketProps) {
               +${quick}
             </button>
           ))}
-          <button onClick={() => setAmount("0")}>Max</button>
+          <button
+            onClick={() => setAmount(chainBalance === null ? "0" : Math.max(0, chainBalance).toFixed(2))}
+            disabled={chainBalance === null}
+          >
+            Max
+          </button>
         </div>
       </div>
 
@@ -102,17 +123,26 @@ export function TradeTicket({ market, initialOutcome = 0 }: TradeTicketProps) {
         </div>
       </div>
 
-      <button className="trade-submit" onClick={submit}>
+      {insufficient && <p className="balance-warning">Amount exceeds your testnet USDC balance.</p>}
+      <button className="trade-submit" onClick={submit} disabled={insufficient}>
         <Wallet size={17} />
-        {address ? (side === "Buy" ? `Buy ${outcome.label}` : `Sell ${outcome.label}`) : "Connect wallet to trade"}
+        {!address
+          ? "Connect wallet to trade"
+          : insufficient
+            ? "Insufficient USDC"
+            : side === "Buy"
+              ? `Buy ${outcome.label}`
+              : `Sell ${outcome.label}`}
       </button>
       {submitted && (
         <p className="trade-feedback">
-          <Info size={14} /> Preview only — wallet signing is next.
+          <Info size={14} /> Preview only — signed order submission is next.
         </p>
       )}
       <p className="trade-disclaimer">
-        Market orders execute against the CLOB. Settlement happens on Stellar. Testnet only.
+        {kind === "demo"
+          ? "Demo wallet: the price and payout are live preview calculations."
+          : "Preview only: order signing and submission come next. Settlement is on Stellar. Testnet only."}
       </p>
     </aside>
   );

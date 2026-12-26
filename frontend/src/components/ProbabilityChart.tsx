@@ -1,10 +1,29 @@
 import { useId } from "react";
-import type { Market } from "../types";
+import type { ChartRange, Market } from "../types";
 
 interface ProbabilityChartProps {
   market: Market;
   tall?: boolean;
+  range?: ChartRange;
 }
+
+const RANGE_LABELS: Record<ChartRange, string[]> = {
+  "1H": ["-45m", "-30m", "-15m", "Now"],
+  "6H": ["-6h", "-4h", "-2h", "Now"],
+  "1D": ["-24h", "-18h", "-12h", "-6h", "Now"],
+  "1W": ["Dec 18", "Dec 20", "Dec 22", "Dec 24", "Today"],
+  "1M": ["4w", "3w", "2w", "1w", "Today"],
+  ALL: ["Dec 18", "Dec 20", "Dec 22", "Dec 24", "Today"],
+};
+
+const RANGE_POINTS: Record<ChartRange, number> = {
+  "1H": 4,
+  "6H": 4,
+  "1D": 5,
+  "1W": 8,
+  "1M": 11,
+  ALL: 11,
+};
 
 const WIDTH = 820;
 const HEIGHT = 280;
@@ -24,12 +43,13 @@ function path(points: { x: number; y: number }[]): string {
     .join(" ");
 }
 
-export function ProbabilityChart({ market, tall = false }: ProbabilityChartProps) {
+export function ProbabilityChart({ market, tall = false, range = "1W" }: ProbabilityChartProps) {
   const gradientId = useId().replace(/:/g, "");
   const width = WIDTH - PAD.left - PAD.right;
   const height = (tall ? HEIGHT + 30 : HEIGHT) - PAD.top - PAD.bottom;
-  const noSeries = market.sparkline.map((value) => 100 - value);
-  const yesPoints = buildPoints(market.sparkline, width, height);
+  const series = market.sparkline.slice(-RANGE_POINTS[range]);
+  const noSeries = series.map((value) => 100 - value);
+  const yesPoints = buildPoints(series, width, height);
   const noPoints = buildPoints(noSeries, width, height);
   const yesPath = path(yesPoints);
   const noPath = path(noPoints);
@@ -38,7 +58,7 @@ export function ProbabilityChart({ market, tall = false }: ProbabilityChartProps
   const area = `${yesPath} L ${PAD.left + width} ${PAD.top + height} L ${PAD.left} ${
     PAD.top + height
   } Z`;
-  const labels = ["Dec 18", "Dec 20", "Dec 22", "Dec 24", "Today"];
+  const labels = RANGE_LABELS[range];
 
   return (
     <div className={`probability-chart ${tall ? "probability-chart--tall" : ""}`}>

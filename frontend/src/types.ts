@@ -1,3 +1,5 @@
+export type ChartRange = "1H" | "6H" | "1D" | "1W" | "1M" | "ALL";
+
 export type MarketCategory =
   | "Trending"
   | "Politics"
@@ -43,6 +45,7 @@ export interface Market {
   live?: boolean;
   featured?: boolean;
   tags?: string[];
+  sourceUrl?: string;
 }
 
 export interface BookLevel {

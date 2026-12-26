@@ -16,14 +16,14 @@ import {
   Users,
 } from "lucide-react";
 import { activity, categories, getMarket, markets } from "../data";
-import { apiBookToUi, fetchApiBook } from "../lib/api";
+import { apiBookToUi, fetchApiBook, fetchLiveMarket } from "../lib/api";
 import { compact } from "../lib/format";
 import { MarketCard } from "../components/MarketCard";
 import { MarketMark } from "../components/MarketMark";
 import { OrderBook } from "../components/OrderBook";
 import { ProbabilityChart } from "../components/ProbabilityChart";
 import { TradeTicket } from "../components/TradeTicket";
-import type { Book } from "../types";
+import type { Book, ChartRange, Market } from "../types";
 
 const demoBook = (yes: number): Book => ({
   yesBids: [
@@ -54,16 +54,50 @@ const demoBook = (yes: number): Book => ({
 export function MarketPage() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
-  const market = getMarket(id);
-  const initialOutcome = Number(params.get("outcome") ?? 0);
+  const staticMarket = getMarket(id);
+  const rawOutcome = Number(params.get("outcome") ?? 0);
+  const initialOutcome = rawOutcome === 1 ? 1 : 0;
+  const [liveMarket, setLiveMarket] = useState<Market | null>(null);
+  const [liveLoading, setLiveLoading] = useState(!staticMarket);
   const [book, setBook] = useState<Book | null>(null);
   const [selectedOutcome, setSelectedOutcome] = useState(initialOutcome);
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [range, setRange] = useState<ChartRange>("1W");
+  const market = staticMarket ?? liveMarket;
+
+  useEffect(() => {
+    if (staticMarket) {
+      setLiveMarket(null);
+      setLiveLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLiveLoading(true);
+    fetchLiveMarket(id)
+      .then((loaded) => {
+        if (!cancelled) setLiveMarket(loaded);
+      })
+      .catch(() => {
+        if (!cancelled) setLiveMarket(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLiveLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, staticMarket]);
+
+  useEffect(() => {
+    setSelectedOutcome(initialOutcome);
+    setRange("1W");
+  }, [id, initialOutcome]);
 
   useEffect(() => {
     if (!market) return;
     let cancelled = false;
+    setBook(null);
     fetchApiBook(market.id)
       .then((api) => {
         if (!cancelled) setBook(apiBookToUi(api));
@@ -85,9 +119,9 @@ export function MarketPage() {
   if (!market) {
     return (
       <div className="not-found">
-        <h1>Market not found</h1>
-        <p>This market may have moved or the link is incomplete.</p>
-        <Link to="/" className="button button--dark">Back to markets</Link>
+        <h1>{liveLoading ? "Loading market…" : "Market not found"}</h1>
+        <p>{liveLoading ? "Reading the live CLOB market and its category." : "This market may have moved or the link is incomplete."}</p>
+        {!liveLoading && <Link to="/" className="button button--dark">Back to markets</Link>}
       </div>
     );
   }
@@ -113,9 +147,15 @@ export function MarketPage() {
           <aside className="market-sidebar">
             <div className="sidebar-block">
               <span className="eyebrow">EXPLORE</span>
-              <Link to="/" className="sidebar-link sidebar-link--active">All markets <ChevronRight size={14} /></Link>
-              {categories.slice(1, 7).map((item) => (
-                <Link key={item} to={`/?category=${item}`} className="sidebar-link">{item}<ChevronRight size={14} /></Link>
+              <Link to="/" className="sidebar-link">All markets <ChevronRight size={14} /></Link>
+              {categories.slice(1).map((item) => (
+                <Link
+                  key={item}
+                  to={`/?category=${item}`}
+                  className={item === market.category ? "sidebar-link sidebar-link--active" : "sidebar-link"}
+                >
+                  {item}<ChevronRight size={14} />
+                </Link>
               ))}
             </div>
             <div className="sidebar-block sidebar-note">
@@ -181,12 +221,18 @@ export function MarketPage() {
                   <h2>Price history</h2>
                 </div>
                 <div className="chart-range">
-                  {["1H", "6H", "1D", "1W", "1M", "ALL"].map((range) => (
-                    <button key={range} className={range === "1W" ? "chart-range__item chart-range__item--active" : "chart-range__item"}>{range}</button>
+                  {(["1H", "6H", "1D", "1W", "1M", "ALL"] as ChartRange[]).map((item) => (
+                    <button
+                      key={item}
+                      className={range === item ? "chart-range__item chart-range__item--active" : "chart-range__item"}
+                      onClick={() => setRange(item)}
+                    >
+                      {item}
+                    </button>
                   ))}
                 </div>
               </div>
-              <ProbabilityChart market={market} />
+              <ProbabilityChart market={market} range={range} />
               <div className="chart-card__foot">
                 <span><Info size={13} /> Prices are indicative and update as the book changes.</span>
                 <span className="chart-source"><span className="source-dot" /> Stellar CLOB</span>
@@ -227,7 +273,7 @@ export function MarketPage() {
                   <div className="section-kicker">RESOLUTION</div>
                   <h2>Rules & context</h2>
                 </div>
-                <a href="https://polymarket.com" target="_blank" rel="noreferrer" className="text-link">
+                <a href={market.sourceUrl ?? "https://polymarket.com"} target="_blank" rel="noreferrer" className="text-link">
                   Source <ExternalLink size={13} />
                 </a>
               </div>

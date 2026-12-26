@@ -18,13 +18,14 @@ export function MarketCard({ market, variant = "default" }: MarketCardProps) {
         <MarketMark mark={market.mark} />
         <div className="market-card__heading">
           <div className="market-card__eyebrow">
-            {market.live ? (
+            {market.live && (
               <span className="live-label">
                 <Radio size={11} strokeWidth={2.6} /> LIVE
               </span>
-            ) : (
-              <span>{market.eyebrow}</span>
             )}
+            <Link to={`/?category=${market.category}`} className="market-card__category">
+              {market.live ? (market.category === "Trending" ? "On-chain" : market.category) : market.eyebrow}
+            </Link>
           </div>
           <Link to={`/market/${market.id}`} className="market-card__title">
             {market.shortTitle}
