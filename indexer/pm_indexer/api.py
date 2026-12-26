@@ -11,11 +11,13 @@ from typing import Iterator
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from .config import Settings
+from .curator import CurationService, CuratorError, CuratorQueue, PolygonConditionRegistry
 from .db import build_engine, init_db, session_factory
 from .mercury import MercuryClient
 from .models import Market, Order, Position, RawEvent, SyncState, Trade
@@ -28,6 +30,15 @@ log = logging.getLogger(__name__)
 PRICE_SCALE = 10_000_000
 SIDE_BUY = 0
 SIDE_SELL = 1
+
+
+class CuratorPreviewBody(BaseModel):
+    reference: str = Field(min_length=1, max_length=500)
+
+
+class CuratorRequestBody(BaseModel):
+    condition_id: str = Field(min_length=1, max_length=100)
+    note: str | None = Field(default=None, max_length=500)
 
 
 def _market_dict(market: Market) -> dict:
@@ -67,6 +78,7 @@ def create_app(
     settings: Settings | None = None,
     engine: Engine | None = None,
     run_poller: bool | None = None,
+    curator: CurationService | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     engine = engine or build_engine(settings.database_url)
@@ -96,6 +108,18 @@ def create_app(
         )
         ingestor = Ingestor(settings, client, sessions, engine, ledger_resolver)
     poller_enabled = settings.start_poller if run_poller is None else run_poller
+    curator = curator or CurationService(
+        settings.gamma_api_url,
+        close_buffer=settings.keeper_close_buffer,
+        refund_grace=settings.keeper_refund_grace,
+        min_close_delay=settings.keeper_min_close_delay,
+        ctf=(
+            PolygonConditionRegistry(settings.polygon_rpc_url, settings.ctf_address)
+            if settings.polygon_rpc_url and settings.ctf_address
+            else None
+        ),
+    )
+    queue = CuratorQueue(sessions)
 
     async def poll_loop() -> None:
         while True:
@@ -133,6 +157,7 @@ def create_app(
     app.state.settings = settings
     app.state.engine = engine
     app.state.ingestor = ingestor
+    app.state.curator = curator
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
@@ -179,6 +204,71 @@ def create_app(
                 {**_market_dict(m), "status": _market_status(m, now)} for m in rows
             ]
         }
+
+    @app.post("/curator/preview")
+    def curator_preview(
+        body: CuratorPreviewBody, session: Session = Depends(get_session)
+    ) -> dict:
+        try:
+            preview = curator.preview(body.reference)
+        except CuratorError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        for candidate in preview["candidates"]:
+            market = session.get(Market, candidate["condition_id"][2:])
+            candidate["already_indexed"] = market is not None
+            if market is not None:
+                candidate["market_status"] = _market_status(market)
+        return preview
+
+    @app.post("/curator/requests", status_code=202)
+    def curator_request(
+        body: CuratorRequestBody, session: Session = Depends(get_session)
+    ) -> dict:
+        try:
+            candidates = curator.candidates(body.condition_id)
+        except (CuratorError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        eligible = [candidate for candidate in candidates if candidate.eligible]
+        if not eligible:
+            raise HTTPException(
+                status_code=422,
+                detail=candidates[0].reason or "Market is not eligible",
+            )
+        candidate = eligible[0]
+        market = session.get(Market, candidate.condition_id[2:])
+        if market is not None:
+            return {
+                "condition_id": candidate.condition_id,
+                "question": candidate.question,
+                "status": "exists",
+                "market_id": market.market_id,
+                "market_status": _market_status(market),
+            }
+        row = queue.enqueue(candidate, body.note)
+        return {
+            "condition_id": row.condition_id,
+            "question": row.question,
+            "status": row.status,
+            "market_id": None,
+            "close_at": row.close_at,
+            "refund_after": row.refund_after,
+        }
+
+    @app.get("/curator/requests/{condition_id}")
+    def curator_request_status(
+        condition_id: str, session: Session = Depends(get_session)
+    ) -> dict:
+        try:
+            row = queue.get(condition_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail="curation request not found")
+        body = queue.as_dict(row)
+        market = session.get(Market, row.condition_id[2:])
+        body["already_indexed"] = market is not None
+        body["market_status"] = _market_status(market) if market else None
+        return body
 
     @app.get("/markets/{market_id}")
     def get_market(

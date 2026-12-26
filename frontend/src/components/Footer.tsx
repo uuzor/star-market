@@ -16,6 +16,7 @@ export function Footer() {
             <strong>Product</strong>
             <Link to="/">Markets</Link>
             <Link to="/pools">Group pools</Link>
+            <Link to="/create">List a market</Link>
             <a href="/#how-it-works">How it works</a>
           </div>
           <div>

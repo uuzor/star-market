@@ -107,6 +107,13 @@ npm install
 npm run dev
 ```
 
+The frontend includes a curator form at `/create`: paste a Polymarket market/event
+URL, preview binary V1 candidates, and queue one for the keeper. The indexer
+verifies each candidate against Polygon with `getOutcomeSlotCount`; conditions
+absent from the CTF are shown as blocked, including Polymarket V2/PositionManager
+markets. On the mock Amoy CTF, seed a test condition first with
+`MockConditionalTokens.setCondition(conditionId, 2)`.
+
 Deployment and the full testnet walkthrough are in [docs/relay.md](docs/relay.md).
 Security review and residual risks are in [docs/audit.md](docs/audit.md).
 
@@ -151,12 +158,22 @@ with `close_at=1798331137` and `refund_after=1798935937`.
 | Set trusted relay (`polygon-sepolia`, `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8`) | [`6055c082…`](https://stellar.expert/explorer/testnet/tx/6055c08257e51cd7a3e5870e5fbf38b583bda49eec719d5968eaf021beca0119) |
 | Create market | [`bd6db258…`](https://stellar.expert/explorer/testnet/tx/bd6db258cdfb6bc561529fec83a5d644f90f801b79095fc2f2cda34619439436) |
 | Split 100,000,000 stroops | [`2314464e…`](https://stellar.expert/explorer/testnet/tx/2314464e1fd034d62aabfbda06ea8f9b4898ace6b7830d12745953b2e36a945d) |
+| Curator form → CLOB market (35 RT) | [`e8b44f7e…`](https://stellar.expert/explorer/testnet/tx/e8b44f7e82e9f498d5cc748993ca19d3d12629037550c2f596a4d46b1236dc0b) |
+| Mock CTF seed for 35 RT | [`26f105cd…`](https://amoy.polygonscan.com/tx/26f105cdc8d9287083df3b5e92d9af34c9db2817535660579d2f7ab135143954) |
+| Curator form → relay registration | [`a4868b42…`](https://amoy.polygonscan.com/tx/a4868b423d5d18b03ca5edd9d1525754199f44114349c50a35d6f2a78a911c3f) |
 
 Observed `market()` after split: close `1798331137`, refund `1798935937`,
 collateral `100000000`, YES/NO supply `100000000`. A live `create_market` with a
 60-second close lead was rejected with `Contract(22)` (`InvalidClose`). The full
 refund path is covered by the Rust tests; the live market is deliberately more
 than 24 hours from close, so it cannot be resolved in this run.
+
+The curator form test used condition
+`0x7941feae613438e2f3ed251a8a92af6444c337c4a6d49443e60c91b21b30a8ff`
+("Angry Birds Movie 3 ≥35 Rotten Tomatoes"). The indexer's Polygon
+`getOutcomeSlotCount` preflight blocked the other event markets that are absent
+from the mock CTF. After seeding the mock condition, the keeper recovered the
+already-created Stellar market, registered it on the relay, and reported `ready`.
 
 ### CLOB v4 relay target + live keeper (2026-12-26)
 
@@ -272,6 +289,6 @@ Stellar contract `CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`
 
 - A CCTP deposit/withdraw rail.
 - Agents as another way to join pools.
-- A UI or Telegram bot.
+- Wallet-signed trading in the frontend; the current client is read-only plus the curator form.
 - An on-chain timelock for CLOB resolver/relay changes.
 - Mainnet audit, legal review, and production monitoring.

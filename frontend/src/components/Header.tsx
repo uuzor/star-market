@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { ChevronDown, Menu, Search, Wallet, X } from "lucide-react";
+import { ChevronDown, Menu, Plus, Search, Wallet, X } from "lucide-react";
 import { categories } from "../data";
 import { useWallet } from "./Wallet";
 import { Logo } from "./Logo";
@@ -86,6 +86,12 @@ export function Header() {
               >
                 Pools <span className="nav-badge">NEW</span>
               </button>
+              <button
+                className={location.pathname === "/create" ? "primary-nav__item primary-nav__item--active" : "primary-nav__item"}
+                onClick={() => navigate("/create")}
+              >
+                <Plus size={13} /> List a market
+              </button>
               <a className="primary-nav__item" href="/#how-it-works">
                 How it works
               </a>
@@ -149,6 +155,7 @@ export function Header() {
             </button>
             {moreOpen && (
               <div className="category-more-menu">
+                <button onClick={() => { setMoreOpen(false); navigate("/create"); }}>List a market</button>
                 <button onClick={() => { setMoreOpen(false); navigate("/pools"); }}>Creator pools</button>
                 <a href="/#how-it-works" onClick={() => setMoreOpen(false)}>How it works</a>
                 <a href="https://github.com/uuzor/star-market" target="_blank" rel="noreferrer">Build on Stellar</a>
@@ -170,6 +177,15 @@ export function Header() {
             />
           </form>
           <div className="mobile-nav__links">
+            <button
+              className={location.pathname === "/create" ? "mobile-nav__active" : ""}
+              onClick={() => {
+                setMenuOpen(false);
+                navigate("/create");
+              }}
+            >
+              List a market
+            </button>
             {categories.map((category) => (
               <button
                 key={category}

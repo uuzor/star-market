@@ -6,6 +6,7 @@ import { WalletProvider } from "./components/Wallet";
 import { HomePage } from "./pages/HomePage";
 import { MarketPage } from "./pages/MarketPage";
 import { PoolsPage } from "./pages/PoolsPage";
+import { CreateMarketPage } from "./pages/CreateMarketPage";
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -26,6 +27,7 @@ export default function App() {
           <Route path="/market/:id" element={<MarketPage />} />
           <Route path="/pools" element={<PoolsPage />} />
           <Route path="/pools/:id" element={<PoolsPage />} />
+          <Route path="/create" element={<CreateMarketPage />} />
           <Route path="*" element={<HomePage />} />
         </Routes>
         <Footer />

@@ -66,6 +66,13 @@ RELAY_ABI = [
 CTF_ABI = [
     {
         "inputs": [{"internalType": "bytes32", "name": "conditionId", "type": "bytes32"}],
+        "name": "getOutcomeSlotCount",
+        "outputs": [{"internalType": "uint256", "name": "", "type": "uint256"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
+    {
+        "inputs": [{"internalType": "bytes32", "name": "conditionId", "type": "bytes32"}],
         "name": "payoutDenominator",
         "outputs": [{"internalType": "uint256", "name": "", "type": "uint256"}],
         "stateMutability": "view",
@@ -432,13 +439,26 @@ class Keeper:
         stellar_tx = None
         relay_tx = None
 
+        if not (state.stellar_created and state.relay_registered):
+            if not self.relay.supported(cid):
+                raise KeeperSkip("Condition is not a binary CTF market on Polygon")
+
         if not state.stellar_created:
-            if self.stellar.exists(cid):
+            exists = self.stellar.exists(cid)
+            if exists:
                 state.stellar_created = True
             else:
-                stellar_tx = self.stellar.create(
-                    cid, state.close_at, state.refund_after
-                )
+                try:
+                    stellar_tx = self.stellar.create(
+                        cid, state.close_at, state.refund_after
+                    )
+                except Exception:
+                    # Soroban RPC reads can lag a just-submitted create. If the
+                    # market is now present, treat the transaction as landed
+                    # instead of retrying and hitting "already exists".
+                    if not self.stellar.exists(cid):
+                        raise
+                    log.warning("create_market landed before an RPC error for %s", cid)
                 state.stellar_created = True
 
         if not state.relay_registered:
@@ -518,7 +538,7 @@ class Keeper:
                 "retry_in_seconds": delay,
             },
         )
-        log.error("keeper error for %s: %s", cid, state.last_error)
+        log.exception("keeper error for %s: %s", cid, state.last_error)
         return KeeperResult(
             cid,
             "error",
@@ -553,6 +573,12 @@ class Web3Relay:
 
     def registered(self, condition_id: str) -> bool:
         return bool(self.relay.functions.markets(bytes32(condition_id)).call()[2])
+
+    def supported(self, condition_id: str) -> bool:
+        return (
+            int(self.ctf.functions.getOutcomeSlotCount(bytes32(condition_id)).call())
+            == 2
+        )
 
     def relayed(self, condition_id: str) -> bool:
         return bool(self.relay.functions.relayed(bytes32(condition_id)).call())

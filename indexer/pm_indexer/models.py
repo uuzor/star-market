@@ -133,3 +133,21 @@ class SyncState(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class CuratorRequest(Base):
+    __tablename__ = "curator_requests"
+
+    condition_id: Mapped[str] = mapped_column(String(66), primary_key=True)
+    question: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    close_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    refund_after: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    stellar_tx: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    relay_tx: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )

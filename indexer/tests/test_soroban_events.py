@@ -128,3 +128,18 @@ def test_mercury_source_still_requires_auth():
     )
     with pytest.raises(RuntimeError, match="MERCURY_AUTH"):
         configured.require_sync_config()
+
+
+def test_fetch_range_clamps_cursor_at_head():
+    class HeadServer:
+        def get_latest_ledger(self):
+            return SimpleNamespace(sequence=500)
+
+        def get_events(self, **kwargs):
+            raise RuntimeError("startLedger must be within the ledger range: 1 - 500")
+
+    client = SorobanEventClient("https://rpc.test", CONTRACT_ID, 10, server=HeadServer())
+    raw, next_ledger = client.fetch_range(500)
+
+    assert raw == []
+    assert next_ledger == 500

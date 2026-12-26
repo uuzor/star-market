@@ -36,8 +36,14 @@ class FakeRelay:
     def __init__(self) -> None:
         self.is_registered = False
         self.is_relayed = False
+        self.supported_conditions: set[str] | None = None
         self.registered_calls: list[str] = []
         self.relay_calls: list[str] = []
+
+    def supported(self, condition_id: str) -> bool:
+        if self.supported_conditions is None:
+            return True
+        return condition_id in self.supported_conditions
 
     def registered(self, condition_id: str) -> bool:
         return self.is_registered
@@ -393,3 +399,36 @@ def test_ctf_outcome_mapping() -> None:
         assert "ambiguous" in str(exc)
     else:
         raise AssertionError("expected ambiguous payout error")
+
+
+class FakeStellarLandedBeforeError(FakeStellar):
+    def exists(self, condition_id: str) -> bool:
+        return self.is_created
+
+    def create(self, condition_id: str, close_at: int, refund_after: int) -> str:
+        self.is_created = True
+        raise RuntimeError("RPC returned an error after submission")
+
+
+def test_recovers_when_create_landed_before_rpc_error(tmp_path) -> None:
+    stellar = FakeStellarLandedBeforeError()
+    relay = FakeRelay()
+    keeper = _keeper(tmp_path, relay=relay, stellar=stellar)
+
+    result = keeper.run_once([CID])[0]
+
+    assert result.status == "ready"
+    assert result.error is None
+    state = keeper.store.get(CID)
+    assert state is not None and state.stellar_created is True
+    assert relay.registered_calls == [CID]
+
+
+def test_skips_condition_absent_from_ctf(tmp_path) -> None:
+    relay = FakeRelay()
+    relay.supported_conditions = set()
+    stellar = FakeStellar()
+    result = _keeper(tmp_path, relay=relay, stellar=stellar).run_once([CID])[0]
+    assert result.status == "skipped"
+    assert "not a binary CTF market" in (result.error or "")
+    assert stellar.create_calls == []

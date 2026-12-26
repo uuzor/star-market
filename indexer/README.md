@@ -230,14 +230,18 @@ python -m pm_indexer keeper --condition-id 0xabc...
 
 # all ids from KEEPER_CONDITION_IDS
 python -m pm_indexer keeper --follow
+
+# also consume requests queued by the /create frontend form
+python -m pm_indexer keeper --follow --from-queue
 ```
 
 Rules:
 
 - Fetches `conditionId`, `question`, `outcomes`, and `endDate` from Gamma.
-- Only binary CTF (V1) markets are accepted. V2/PositionManager markets and
-  `negRisk` markets are rejected; ambiguous low-byte-zero ids without a Gamma
-  `version` are also rejected.
+- Only binary CTF (V1) markets are accepted. The keeper reads
+  `getOutcomeSlotCount` on Polygon and refuses to create a Stellar market when
+  the condition is absent from the CTF (the V2/PositionManager case). V2
+  metadata, `negRisk` markets, and ambiguous low-byte-zero ids are also rejected.
 - `close_at = endDate - KEEPER_CLOSE_BUFFER_SECONDS`, and the CLOB still
   enforces a 24-hour minimum close delay.
 - `refund_after = close_at + KEEPER_REFUND_GRACE_SECONDS`; the CLOB requires at
@@ -262,8 +266,18 @@ GET  /markets/{market_id}/book?depth=20
 GET  /markets/{market_id}/trades?limit=50
 GET  /orders/{order_id}
 GET  /positions/{market_id}/{owner}
+POST /curator/preview
+POST /curator/requests
+GET  /curator/requests/{condition_id}
 POST /webhooks/mercury
 ```
+
+The curator endpoints back the `/create` form. `preview` resolves a Polymarket
+URL or condition id through Gamma, applies the binary-V1/close-lead/refund
+policy, and verifies `getOutcomeSlotCount == 2` on Polygon. `POST
+/curator/requests` queues an eligible condition for
+`pm_indexer keeper --from-queue`; the status endpoint reports `queued`,
+`created`, `ready`, `relayed`, or `error`.
 
 Book status:
 

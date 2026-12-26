@@ -8,6 +8,7 @@ from dataclasses import asdict
 
 from .api import create_app
 from .config import Settings
+from .curator import CuratorQueue
 from .db import build_engine, init_db, session_factory
 from .keeper import build_keeper
 from .matcher import OrderBookMatcher, SorobanMatcher
@@ -73,6 +74,11 @@ def main() -> None:
     parser.add_argument(
         "--dry-run", action="store_true", help="report only; do not submit keeper actions"
     )
+    parser.add_argument(
+        "--from-queue",
+        action="store_true",
+        help="also curate requests queued by the public frontend",
+    )
     parser.add_argument("--limit", type=int, default=100, help="ledger enrichment batch")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
@@ -89,11 +95,21 @@ def main() -> None:
     if args.command == "keeper":
         settings.require_keeper_config()
         condition_ids = args.condition_id or list(settings.keeper_condition_ids)
-        if not condition_ids:
-            parser.error("keeper requires --condition-id or KEEPER_CONDITION_IDS")
+        if not condition_ids and not args.from_queue:
+            parser.error("keeper requires --condition-id, KEEPER_CONDITION_IDS, or --from-queue")
         keeper = build_keeper(settings, dry_run=args.dry_run)
+        queue = None
+        if args.from_queue:
+            engine = build_engine(settings.database_url)
+            init_db(engine)
+            queue = CuratorQueue(session_factory(engine))
         while True:
-            results = keeper.run_once(condition_ids)
+            ids = list(condition_ids)
+            if queue is not None:
+                ids.extend(queue.active_ids())
+            results = keeper.run_once(ids)
+            if queue is not None:
+                queue.apply(results, keeper.store)
             print(json.dumps([asdict(r) for r in results], indent=2))
             if not args.follow:
                 break

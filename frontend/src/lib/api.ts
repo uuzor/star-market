@@ -291,3 +291,90 @@ export async function fetchLiveMarket(marketId: string): Promise<Market | null> 
     return null;
   }
 }
+
+export interface CuratorCandidate {
+  condition_id: string;
+  question: string;
+  outcomes: { label: string; price: number | null }[];
+  end_date: string;
+  close_at: number;
+  refund_after: number;
+  eligible: boolean;
+  reason: string | null;
+  source_url: string;
+  volume: number;
+  liquidity: number;
+  neg_risk: boolean;
+  active: boolean;
+  closed: boolean;
+  version: string;
+  already_indexed: boolean;
+  market_status?: string;
+}
+
+export interface CuratorPreview {
+  reference: string;
+  candidates: CuratorCandidate[];
+}
+
+export interface CuratorRequest {
+  condition_id: string;
+  question: string;
+  status: string;
+  note: string | null;
+  close_at: number | null;
+  refund_after: number | null;
+  stellar_tx: string | null;
+  relay_tx: string | null;
+  error: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  already_indexed?: boolean;
+  market_status?: string | null;
+}
+
+export interface CuratorSubmitResponse {
+  condition_id: string;
+  question: string;
+  status: string;
+  market_id: string | null;
+  market_status?: string;
+  close_at?: number | null;
+  refund_after?: number | null;
+}
+
+async function postJson<T>(path: string, body: unknown, timeout = 20_000): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: withTimeout(timeout),
+  });
+  const payload = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+  if (!res.ok) {
+    const detail = payload?.detail;
+    throw new Error(
+      typeof detail === "string"
+        ? detail
+        : Array.isArray(detail)
+          ? detail.map((item) => (typeof item === "object" && item && "msg" in item ? String(item.msg) : String(item))).join(", ")
+          : `${path} returned ${res.status}`,
+    );
+  }
+  return payload as T;
+}
+
+export function previewCuratorReference(reference: string): Promise<CuratorPreview> {
+  return postJson<CuratorPreview>("/curator/preview", { reference });
+}
+
+export function submitCuratorRequest(conditionId: string, note?: string): Promise<CuratorSubmitResponse> {
+  return postJson<CuratorSubmitResponse>("/curator/requests", {
+    condition_id: conditionId,
+    note: note?.trim() || null,
+  });
+}
+
+export function fetchCuratorRequest(conditionId: string): Promise<CuratorRequest> {
+  return getJson<CuratorRequest>(`/curator/requests/${encodeURIComponent(conditionId)}`, 5_000);
+}

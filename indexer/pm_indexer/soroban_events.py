@@ -87,6 +87,10 @@ class SorobanEventClient:
                         limit=self.page_limit,
                     )
             except Exception as exc:
+                if "startLedger must be within the ledger range" in str(exc):
+                    latest = self.latest_ledger()
+                    if start_ledger >= latest:
+                        return [], latest
                 raise SorobanEventError(
                     f"getEvents failed at ledger {start_ledger}: {exc}"
                 ) from exc
