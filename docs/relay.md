@@ -147,7 +147,7 @@ Live keeper run:
 - CLOB close: `1798466400` (2026-12-28 14:00 UTC)
 - refund: `1799071200`
 - relay registration: confirmed (`markets(id)` → system 0, slots 2, registered)
-- mock CTF result: seeded NO (`setPayout(1, 1)`) as a testnet fixture
+- mock CTF result: seeded NO (`setPayout(0, 1)`) as a testnet fixture
 - keeper currently skips with `CTF result is available before the Stellar close
   time`; after close it will call `relayResult` and Axelar will deliver to CLOB
 
