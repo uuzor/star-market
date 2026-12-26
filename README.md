@@ -9,13 +9,16 @@ No liquidations, no leverage, no price-speed bots. The main market is an
 escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
-> Status: **testnet-stage prototype, not audited.** EVM: 37 unit + 8 fork.
-> Soroban: 46 settlement + 29 CLOB. Indexer/keeper: 51 Python tests. The
-> settlement relay is verified on Amoy + Stellar testnet. The CLOB is deployed
-> and exercised live on Stellar testnet; the indexer defaults to direct Soroban
-> RPC events (no Mercury JWT), the production frontend reads its live markets,
-> and the keeper has created and registered a real Gamma market. Settlement is
-> armed and time-gated by the CLOB close. Do not take real money yet.
+> Status: **testnet-stage prototype, not audited.** EVM: 50 tests (41 unit +
+> 9 mainnet-fork) pass. Soroban: 38 CLOB tests. Indexer/keeper: 67 Python tests.
+> Frontend build passes.
+> The relay is deployed on Amoy and the Stellar CLOB trusts it. A real result
+> was relayed through Axelar and approved by the Stellar gateway; execution is
+> time-gated by the CLOB `end_time`. Full execution into the production CLOB is
+> not yet observed. A time-relaxed clone verified the Stellar resolve/redeem
+> payout path live. The indexer defaults to direct Soroban RPC events (no
+> Mercury JWT); the frontend reads live markets and signs CLOB trades with
+> Freighter. Do not take real money yet.
 
 ## Layout
 
@@ -25,22 +28,19 @@ src/                                  Polygon (Foundry)
   ResultPayload.sol                   43-byte wire format (encode)
   interfaces/                         Axelar gateway + gas service + CTF
 test/
-  PolymarketResultRelay.t.sol         37 unit tests (incl. cross-language golden vector)
-  RelayFork.t.sol                     8 fork tests vs real CTF + PositionManager (binary, void, V2 payout)
+  PolymarketResultRelay.t.sol         41 unit tests (incl. cross-language golden vector)
+  RelayFork.t.sol                     9 fork tests vs real CTF + PositionManager (binary, multi, void, V2 payout)
   mocks/                              mock CTF / gateway / gas service
 script/Deploy.s.sol                   deploy relay (and a mock CTF for Amoy)
-stellar/contracts/market-settlement/  Stellar (Soroban, Rust) — legacy parimutuel
-  src/lib.rs                          Axelar receiver + stake/claim/refund + creator fee + pools
-  src/test.rs                         46 tests (settlement, edge cases, pools, policies)
 stellar/contracts/prediction-market/  Stellar (Soroban, Rust) — main market CLOB
   src/lib.rs                          outcome ledger + split/merge + escrowed orders + matching + resolve/redeem
-  src/test.rs                         29 tests (orders, fractional amounts, complete sets, close, refund, resolution, Axelar)
+  src/test.rs                         38 tests (orders, fractional amounts, N-outcome complete sets, close, refund, resolution, Axelar)
 indexer/                              event indexer + order-book API
   pm_indexer/                         XDR decoder, projections, FastAPI, CLI
-  tests/                              50 tests (decode, RPC events, projections, API, reconciler, lock, ledger, matcher)
+  tests/                              67 tests (decode, RPC events, projections, API, reconciler, lock, ledger, matcher)
   README.md                           setup, API, webhook, limits
 frontend/                             React + Vite prediction-market client
-  src/pages/                          discovery, market detail, creator pools
+  src/pages/                          discovery, market detail, creation, settlements
   README.md                           design notes, routes, preview limits
 docs/relay.md                         design, verified addresses, testnet runbook, risks
 docs/audit.md                         review: fund-loss findings, fixes, residual risks
@@ -48,45 +48,30 @@ docs/roadmap.md                       phases, off-chain services, decisions
 docs/contracts-backlog.md             contract milestone status
 docs/polymarket-v2-analysis.md        V1 vs V2 market census and V2 decision
 docs/prediction-market-clob.md        CLOB model, matching cases, invariants, MVP limits
+docs/cctp-deposit.md                  CCTP route, official-USDC migration, deposit/trade flow
 ```
 
 ## Main market: CLOB
 
 `stellar/contracts/prediction-market` implements the Polymarket-style venue:
 
-- YES/NO outcome ledger; 1 winning share redeems 1 USDC, void 0.5.
-- Split 1 USDC into YES+NO, merge back.
+- N-outcome ledger (2–32); one winning share redeems 1 USDC, void pays an equal share of collateral.
+- Split 1 USDC into one share per outcome, merge one of each back.
 - Escrowed limit orders; buy escrows USDC, sell escrows shares.
 - Anyone can match; there is no designated market maker and no operator key.
-- Buy YES + buy NO at prices summing to 1 mints a complete set; sell YES + sell
-  NO at prices summing to 1 merges.
-- Trading stops at `close_at`; the resolver sets the outcome; holders redeem.
+- Buy one order per outcome at prices summing to 1 mints a complete set; sell
+  one order per outcome at prices summing to 1 merges.
+- Trading stops at `close_at`; the resolver or Axelar sets the outcome; holders redeem.
 - Axelar path: `execute` validates the gateway message and trusted relay, decodes
-  the 43-byte Polymarket result, and resolves after close. Manual resolver stays.
+  the 43-byte Polymarket result, and resolves after `end_time`. Manual resolver stays.
 - No orders means no secondary market; the UI can show "not started".
 
-No creator fee, no AMM, optional off-chain matcher, fractional orders, binary only.
+No creator fee, no AMM, optional off-chain matcher, fractional orders, 2–32 outcomes.
 The read-only book/trades/positions API is in `indexer/` and uses Soroban RPC
 `getEvents` by default; Mercury Classic is optional. An empty book returns
 `not_started`.
 See [prediction-market-clob.md](docs/prediction-market-clob.md) and
 [indexer/README.md](indexer/README.md).
-
-## How it works (legacy parimutuel)
-
-1. `MarketSettlement.create_market(creator, conditionId, close_at, refund_after, fee_bps)` on Stellar.
-2. Users `stake` USDC on outcome 0/1 before `close_at`.
-3. On Polygon, curator `registerMarket(conditionId, CTF, 2)`.
-4. After Polymarket resolves, **anyone** calls `relayResult(conditionId)` and pays Axelar gas.
-5. Axelar delivers the payload; `execute` checks the trusted relay and stores the result.
-6. Winners `claim`; if no result ever arrives, `refund` after `refund_after`.
-7. Creators can open a **creator-hosted pool** (`create_pool(pool_id, market_id, fee_bps)`);
-   friends `join_pool` into one shared pot, winners split it, and the creator takes
-   the fee. One relayed result settles every pool on that market.
-
-Scope: **binary markets only, read-only.** V1 reads CTF; V2 derives position IDs
-from the conditionId and reads `PositionManager.getPayout`. No trading/CLOB
-integration. The settlement contract rejects markets ending sooner than 72h.
 
 ## Quick start
 
@@ -94,8 +79,11 @@ integration. The settlement contract rejects markets ending sooner than 72h.
 # One-time: vendor the Foundry test library if lib/forge-std is missing
 forge install foundry-rs/forge-std --no-commit 2>/dev/null || true
 
-# Polygon side
+# Polygon side: 50 tests (41 unit + 9 mainnet fork)
 forge test
+
+# Override the fork RPC if the default public endpoint is unavailable.
+POLYGON_MAINNET_RPC_URL=https://polygon-bor-rpc.publicnode.com forge test --match-contract RelayFork
 
 # Stellar side (needs Rust 1.84+ and rustup target: wasm32v1-none)
 cd stellar && cargo test
@@ -108,11 +96,16 @@ npm run dev
 ```
 
 The frontend includes a curator form at `/create`: paste a Polymarket market/event
-URL, preview binary V1 candidates, and queue one for the keeper. The indexer
+URL, preview direct CTF candidates, and queue one for the keeper. The indexer
 verifies each candidate against Polygon with `getOutcomeSlotCount`; conditions
 absent from the CTF are shown as blocked, including Polymarket V2/PositionManager
 markets. On the mock Amoy CTF, seed a test condition first with
 `MockConditionalTokens.setCondition(conditionId, 2)`.
+
+The `/settlements` page is the public lifecycle ledger: it lists every indexed
+market (and pending curator request), tracks creation, close, Polygon relay,
+Axelar delivery, and resolution, and links each available transaction hash to
+Stellar Expert or Amoy Polygonscan.
 
 Deployment and the full testnet walkthrough are in [docs/relay.md](docs/relay.md).
 Security review and residual risks are in [docs/audit.md](docs/audit.md).
@@ -128,24 +121,127 @@ Network: Stellar testnet (`Test SDF Network ; September 2015`).
 
 | Contract | Address | Notes |
 | - | - | - |
-| Test USDC SAC | [`CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY`](https://lab.stellar.org/r/testnet/contract/CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY) | 7 decimals; issuer = deployer |
-| `market-settlement` v2 | [`CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`](https://lab.stellar.org/r/testnet/contract/CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P) | Legacy parimutuel + creator pools; unchanged |
-| `prediction-market` CLOB v4 | [`CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`](https://lab.stellar.org/r/testnet/contract/CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM) | Current ABI: refund + close-time guards |
-| Amoy result relay → CLOB v4 | [`0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8`](https://amoy.polygonscan.com/address/0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8) | Destination is CLOB v4; current trusted relay |
-| Amoy result relay → legacy | [`0x7002Bd2060C8829d659ddE0d6254293624f3855C`](https://amoy.polygonscan.com/address/0x7002Bd2060C8829d659ddE0d6254293624f3855C) | Still targets the v2 settlement contract |
+| Official testnet USDC SAC | [`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`](https://lab.stellar.org/r/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA) | Current quote asset; Circle-issued, 7 decimals |
+| `prediction-market` CLOB v6 | [`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR`](https://lab.stellar.org/r/testnet/contract/CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR) | Current CLOB; official USDC collateral; 2–32 outcomes |
+| Amoy result relay → CLOB v6 | [`0xb1D720C25D9f16F184f936e1EF107343b72673AD`](https://amoy.polygonscan.com/address/0xb1D720C25D9f16F184f936e1EF107343b72673AD) | Current trusted relay |
+| `prediction-market` CLOB v5 (legacy) | [`CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4`](https://lab.stellar.org/r/testnet/contract/CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4) | Historical; official USDC collateral |
+| Amoy result relay → CLOB v5 (legacy) | [`0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428`](https://amoy.polygonscan.com/address/0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428) | Historical |
+| Test USDC SAC (legacy) | [`CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY`](https://lab.stellar.org/r/testnet/contract/CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY) | Historical custom asset; issuer = deployer |
+| `prediction-market` CLOB v4 (legacy) | [`CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`](https://lab.stellar.org/r/testnet/contract/CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM) | Historical; custom USDC collateral |
+| Amoy result relay → CLOB v4 (legacy) | [`0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8`](https://amoy.polygonscan.com/address/0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8) | Historical |
 | Axelar gateway | `CB2JYOOZPHO43R57TC5PXV22QICKIDC5NKRF62BZG2J6JYFUIQPIAYY3` | External testnet dependency |
 | Axelar gas service | `CCLZOCGHHC6F6JCZHEUP53LDQHRBPPCNRYXOVFZFS3O63OGRC47CKCGV` | External testnet dependency |
 
-The v4 CLOB is the only contract redeployed for the refund/close-guard change.
-Settlement and USDC remain the previously verified deployments. The v3 CLOB
-below is kept as a historical deployment.
+The current CLOB is collateralized in Circle's official testnet USDC. Users need
+an official USDC trustline before they can receive, split, or trade. The v4 CLOB
+and custom test USDC below are kept as historical deployments.
+
+### CLOB v6: current relay and settlement test (2026-12-26)
+
+CLOB v6 keeps the same official-USDC collateral and adds the current
+`PolymarketResultRelay` destination. The relay was deployed to Amoy and the
+Stellar CLOB trusts it for `polygon-sepolia`. Only direct CTF markets are
+enabled on this relay: `positionManager()` is the zero address, so the V2
+position-system path reverts.
+
+| Step | Transaction / address |
+| - | - |
+| CLOB v6 | [`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR`](https://lab.stellar.org/r/testnet/contract/CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR) |
+| Trusted relay set on CLOB | ledger [`6459252`](https://stellar.expert/explorer/testnet/ledger/6459252), `polygon-sepolia` / `0xb1D720C2…` |
+| 3-outcome market `0109…` created | ledger [`6459262`](https://stellar.expert/explorer/testnet/ledger/6459262); split 20 USDC at ledger [`6459263`](https://stellar.expert/explorer/testnet/ledger/6459263) |
+| 2-outcome market `cdcd…` created | ledger [`6459275`](https://stellar.expert/explorer/testnet/ledger/6459275); split 5 USDC at ledger [`6459276`](https://stellar.expert/explorer/testnet/ledger/6459276) |
+| Deploy Amoy relay → CLOB v6 | [`0xb1D720C25D9f16F184f936e1EF107343b72673AD`](https://amoy.polygonscan.com/address/0xb1D720C25D9f16F184f936e1EF107343b72673AD) (tx [`0x5e98df26…`](https://amoy.polygonscan.com/tx/0x5e98df26566d819cca249f44d29ecf44a9aded945ab2bc04976f959db613ecda)) |
+| Relay destination | `stellar-2026-q1-2` / `CAYNISV7…` |
+| Result relay tx (`cdcd…`, outcome 1) | [`0xab09552e…`](https://amoy.polygonscan.com/tx/0xab09552ed7a4664336a0501bee7b3a7c686e2c6232a97e84c6afa71badaddc4b) |
+| Axelar message | `0xab09552ed7a4664336a0501bee7b3a7c686e2c6232a97e84c6afa71badaddc4b-3` |
+| Gateway approval | ledger [`6459291`](https://stellar.expert/explorer/testnet/ledger/6459291) |
+| Amoy deployer | `0xE78078e3385a478AbCfCf08C47d0adB9D5D505a6` |
+
+The relay read the mock CTF payout, built the 43-byte payload, paid Axelar gas,
+and emitted the GMP message. The Stellar gateway approved it. The production
+`cdcd…` market has `end_time = 2026-12-29 22:20 UTC`; no `message_executed`
+event is present yet because execution is time-gated by `end_time`.
+
+### Time-relaxed Stellar settlement proof
+
+A separate clone with zero close/end margins was used to exercise the full
+Stellar payout path without waiting for the production schedule. It is a
+test-only contract, not the production CLOB.
+
+| Step | Transaction / address |
+| - | - |
+| Clone contract | `CDEHB7ZOS6SGTVOM3ZMAUD5EAQMTHEL7P3WHY2PSEL74PSZVLZBLSTPF` |
+| Deploy clone | [`ef3456a3…`](https://stellar.expert/explorer/testnet/tx/ef3456a314f1673f3eeb51ebb4ac96f7b53cf91b55f865133397f2bc59b052c6) |
+| Trust the test EOA as `polygon-sepolia` relay | [`15e60042…`](https://stellar.expert/explorer/testnet/tx/15e60042c3b5ef7bde7ff218650309dd687431f745e7ea606b47920987098c1e) |
+| Create 2-outcome market `abab…` | [`0d4e4c39…`](https://stellar.expert/explorer/testnet/tx/0d4e4c3938e14ca100ec0bb0752cdddfa5aba9d7075932e6347977ee5b153ec1) |
+| Split 5 USDC | [`04b8cf90…`](https://stellar.expert/explorer/testnet/tx/04b8cf90621448129fe3308c95bb23f9a2b6cf4bef1a41573d2dedfbd1429967) |
+| Resolve outcome 1 | [`53e3fbaf…`](https://stellar.expert/explorer/testnet/tx/53e3fbafb952f0c99a3022d74cbf71a948fe6bd279556bb0c7bcfe153f84679c) |
+| Redeem 5 USDC | [`4fb8f056…`](https://stellar.expert/explorer/testnet/tx/4fb8f0560db6ee74945f3e4fbbde23c4f254b12b0b57bdbd80b7a8c45e76d6f9) |
+
+The redeem transferred exactly `50,000,000` stroops (5 USDC) from the clone to
+the test account. This proves the Stellar resolve/redeem accounting live; it
+does not replace a production Axelar execution run.
+
+### Testnet USDC funding
+
+The official Stellar testnet USDC was acquired without CCTP through a path
+payment:
+
+| Step | Transaction / result |
+| - | - |
+| 30 XLM → 49.9833408 USDC | [`8b89468c…`](https://stellar.expert/explorer/testnet/tx/8b89468cdf3cdf9949fe609f955c39eb356130dad5136530006eab4d5af3f4ff) |
+| Stellar test account | `GBBZBVXBGXLXTDXSRQRZDVNVNIAF3PSE5JHYG7W2MBCX5YKIDVJZZV5W` |
+| Current USDC balance | `41.6444473` |
+
+CCTP is still not used for settlement. If it is added for deposits later,
+remember that CCTP delivers 6-decimal USDC while Stellar USDC uses 7 decimals.
+
+### Remaining execution gap
+
+A direct Axelar call to the time-relaxed clone was attempted, but the gas
+payment was only `0.008 POL` and no `message_approved` event appeared. The
+production relay used `0.05 POL` successfully. The Amoy deployer is now at
+`0.004471150970092271 POL`, so another full execution test needs roughly
+`0.05 POL` in gas.
+
+| Step | Transaction / result |
+| - | - |
+| Gas payment for clone message | [`0x86a37776…`](https://amoy.polygonscan.com/tx/0x86a377767d7ee3f30ed78ef9baa0ec5c1417065d5f858c4a7cdde8cf14852041) |
+| Gateway `callContract` for clone | [`0x7096635c…`](https://amoy.polygonscan.com/tx/0x7096635cbc73ebd10f5d1856416b4c554b083710c9528096772c61f842a616ca) |
+| Result | no Stellar approval; gas underfunded |
+| Fund this Amoy address | `0xE78078e3385a478AbCfCf08C47d0adB9D5D505a6` |
+
+The production message is already approved and does not need another gas
+payment. It needs either the production market to reach `end_time` or a retry
+of the approved execution path.
+
+### CLOB v5: official USDC migration (2026-12-26)
+
+The previous CLOB used a deployer-issued test USDC. CCTP and Circle's testnet
+faucet both mint Circle's official USDC, so the CLOB was redeployed with the
+official SAC and a fresh Amoy relay.
+
+| Step | Transaction / address |
+| - | - |
+| Official USDC trustline | [`2333fef0…`](https://stellar.expert/explorer/testnet/tx/2333fef09010e544d80dc572c1ac5a30d0dd6874690dde022c8ada71765a0e6e) |
+| Upload CLOB wasm | [`35aa501c…`](https://stellar.expert/explorer/testnet/tx/35aa501c4f12456a12ee6978723f2b72e5b5fd25de24cce48605a6924fa2fed9) |
+| Deploy CLOB v5 | [`ce8dc377…`](https://stellar.expert/explorer/testnet/tx/ce8dc3771412427b74457510083d12cf6e9b7a449cc388c808d0787a46402ad7) |
+| CLOB v5 `set_trusted_relay("polygon-sepolia", 0x5ca0…)` | [`106242bb…`](https://stellar.expert/explorer/testnet/tx/106242bb2f66b72ac6836bc1d4e7b39bc598b57272e0acd3e352ce45ed9f8c6c) |
+| Create market 35 RT | [`dc3718b6…`](https://stellar.expert/explorer/testnet/tx/dc3718b6d57960c3c10d99c887cccc384a2acf40120d999cb5aa76d3750c8627) |
+| Create market 45 RT | [`379a6e47…`](https://stellar.expert/explorer/testnet/tx/379a6e47262ba349e2bdc5f639013f58b1b63c78deab592fe37688dbd041ee20) |
+| Deploy Amoy relay → CLOB v5 | [`0x5ca0f543…`](https://amoy.polygonscan.com/address/0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428) (tx [`162c54ee…`](https://amoy.polygonscan.com/tx/162c54ee1724f1f85c5ea7dd0d4ed470407a01b5353d97f269227a724ea183d1)) |
+| Register 35 RT market on relay | [`f18c50c9…`](https://amoy.polygonscan.com/tx/f18c50c96ec0a9a5a5fb1e570c0fc3ba527a7c0d6237be6f2624deaf708a50bb) |
+| Register 45 RT market on relay | [`b57f1750…`](https://amoy.polygonscan.com/tx/b57f17506d9552dc72fde4763f02cf8fe6987335d33501878661058e46846e51) |
+
+The migration created fresh zero-liquidity markets with the same 32-byte condition
+IDs. Existing v4 positions and volume remain on the old contract and are not
+carried over.
 
 ### v4: refund and close-time guards (2026-12-25)
 
 Stellar contract `CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`
 ([lab.stellar.org](https://lab.stellar.org/r/testnet/contract/CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM)).
-This is the current ABI: `create_market(market_id, close_at, refund_after)` plus
-`refund`.
+This was the custom-USDC deployment; the ABI is unchanged in v5.
 
 Test market `cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd`
 with `close_at=1798331137` and `refund_after=1798935937`.
@@ -231,55 +327,25 @@ The matcher read synthetic DB rows containing the live order IDs; the
 submission and all contract calls were live. The current indexer no longer
 needs a Mercury JWT because it reads Soroban RPC events directly.
 
-### v2: hardened contract + creator pool (2026-12-25)
-
-Stellar contract `CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`
-([lab.stellar.org](https://lab.stellar.org/r/testnet/contract/CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P)).
-
-| Step | Transaction |
-| - | - |
-| Deploy settlement v2 (60s timelock) | [`529e3796…`](https://stellar.expert/explorer/testnet/tx/529e37964bab51c11b7f3fed71e62b6ddecdabe1760dc15370975041f21dd859) |
-| Market created (end-time capped) | [`66b7fc8b…`](https://stellar.expert/explorer/testnet/tx/66b7fc8b4aa22893cadbb1d862cf094a3aeef32886e952e95df330f928dfbeef) |
-| Pool created | [`25998d1f…`](https://stellar.expert/explorer/testnet/tx/25998d1f2ab25308dcfad92f9d771a3f3a23a3381c01e808bcccf238a3a3fb56) |
-| Pool joined (200,000,000 stroops) | [`c0da5bcb…`](https://stellar.expert/explorer/testnet/tx/c0da5bcb0159ecf94c8e872a3526f5d2ddd269862a71fc3b5f0d311088c1dc94) |
-| Trusted relay proposed (timelocked) | [`d36182cc…`](https://stellar.expert/explorer/testnet/tx/d36182cc2347881bb007a7d811634f0fa8d0191dc5ac2ef393f28c50837c1256) |
-| Trusted relay applied (after 60s) | [`4f79597e…`](https://stellar.expert/explorer/testnet/tx/4f79597e5ea68b9be1949c2b4b2155e6b1281d612045a53ce92f83c06747d6ea) |
-| `relayResult` on Amoy | [`0xf91ca048…`](https://amoy.polygonscan.com/tx/0xf91ca0487a2ac9c22c28b284f7fc4141aeda6048974e8412da54d2fbf0341e9d) |
-| Axelar delivered (`ResultApplied`) | [`cc998ad7…`](https://stellar.expert/explorer/testnet/tx/cc998ad79e3be095739cacd5d7419d2025ad63da5222c5a61c25b69185faba97) |
-| `claim_pool` (196,000,000 payout, 4,000,000 fee) | [`73a503d4…`](https://stellar.expert/explorer/testnet/tx/73a503d41d9500591c0f3ee73f2f7f64534e89ca1ae110cbdaaf50b7bece16e5) |
-
-### v1: first round trip
-
-| Step | Transaction |
-| - | - |
-| Deploy test USDC SAC | [`83cb6be0…`](https://stellar.expert/explorer/testnet/tx/83cb6be047902e823b84ed8678840125713a48fdaaccf1f9fb3355fbace7ee83) |
-| Deploy settlement v1 | [`9bc90dfb…`](https://stellar.expert/explorer/testnet/tx/9bc90dfb52f099ca4bc597d55f59de4a3422fc5ec540b1a2087783237378b2ef) |
-| Create market | [`44d590e4…`](https://stellar.expert/explorer/testnet/tx/44d590e4d01672c092a2c2e337741e9b12f7dac5595324192d937403da510fe6) |
-| Set trusted relay | [`8a08a4a1…`](https://stellar.expert/explorer/testnet/tx/8a08a4a17e89b09ed36db19a0bce3e6acab20fd582604c2ff26a1f956f8a96da) |
-| `relayResult` on Amoy | [`0x3e08468a…`](https://amoy.polygonscan.com/tx/0x3e08468a378e4afd1b91e59bceae920b702f80064f57c202bb68535466de947c) |
-| `claim` (98,000,000 payout, 2,000,000 fee) | [`7478c867…`](https://stellar.expert/explorer/testnet/tx/7478c8670b7a24165803b1e21163905bb48ff2fa7f966eccae78b4b2b3cdaeeb) |
-
 ## Watch-outs
 
 - **Two position systems, both read-only.** V1 reads CTF; V2 reads
   `PositionManager.getPayout` with position IDs derived from the conditionId
   ([analysis](docs/polymarket-v2-analysis.md)). The CLOB keeper deliberately
-  accepts only binary V1/CTF markets and rejects V2 markets, so it supports one
+  accepts direct V1/CTF markets with 2–32 outcomes and rejects V2 markets, so it supports one
   position system first.
-- **No short-ending markets.** `MIN_LEAD_TIME = 72h` and
-  `MIN_BETTING_WINDOW = 24h` reject 5m/15m and same-day markets at creation.
-- **Late betting.** The CLOB requires `close_at` to be at least 24 hours after
-  creation and rejects markets ending more than 365 days out. The keeper sets
-  `close_at` one hour before Polymarket's Gamma `endDate`; the contract cannot
-  verify the off-chain result time by itself.
-- **Refund path.** CLOB refunds open 7 days after close. Holders get 50% of
-  every free YES/NO share, which returns 1 USDC per complete set. Active buy
-  and sell orders must be cancelled first so escrow returns to the owner.
+- **Late betting.** The CLOB stores Polymarket's `end_time`, requires
+  `close_at <= end_time - 24h`, and rejects resolution before `end_time`. The
+  keeper uses the same 24h margin.
+- **Refund path.** CLOB refunds open 7 days after `end_time`. Holders get an
+  equal share of collateral per free outcome share; a complete set returns
+  1 USDC. Active buy and sell orders must be cancelled first so escrow returns
+  to the owner.
   Resolution is rejected once the refund window opens.
 - **Keeper/curator.** The keeper can register the CTF market on Polygon, create
   the matching CLOB market on Stellar, watch CTF resolution, submit
   `relayResult`, retry failures, and POST alerts. It refuses to relay a result
-  before the Stellar close time or after the refund window opens.
+  before the Stellar end time or after the refund window opens.
 - **CCTP decimals.** If you add cross-chain deposits, CCTP is 6 decimals and
   Stellar USDC is 7.
 - **Legal.** Check betting rules where you launch and Polymarket's terms before
@@ -287,8 +353,11 @@ Stellar contract `CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`
 
 ## Not built yet
 
-- A CCTP deposit/withdraw rail.
-- Agents as another way to join pools.
-- Wallet-signed trading in the frontend; the current client is read-only plus the curator form.
+- A CCTP deposit/withdraw rail. The official-USDC CLOB is now deployed; the
+  cross-chain deposit is deliberately deferred (see
+  [docs/cctp-deposit.md](docs/cctp-deposit.md)).
+- Creator-hosted pools and creator fee policy.
+- Gamma metadata snapshots (the on-chain hash/URI anchor and indexer table are
+  done; title/tags/images enrichment is still client-side).
 - An on-chain timelock for CLOB resolver/relay changes.
 - Mainnet audit, legal review, and production monitoring.

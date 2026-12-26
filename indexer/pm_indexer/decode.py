@@ -16,7 +16,15 @@ class DecodeError(ValueError):
 # Field order is only used when an event arrives as a positional Vec instead
 # of the default Map. Contract events use data_format = "map".
 EVENT_FIELDS: dict[str, list[str]] = {
-    "market_created": ["market_id", "close_at", "refund_after"],
+    "market_created": [
+        "market_id",
+        "outcome_count",
+        "close_at",
+        "end_time",
+        "refund_after",
+        "metadata_hash",
+        "metadata_uri",
+    ],
     "split": ["market_id", "owner", "amount"],
     "merged": ["market_id", "owner", "amount"],
     "outcome_transferred": ["market_id", "outcome", "from", "to", "amount"],
@@ -38,8 +46,8 @@ EVENT_FIELDS: dict[str, list[str]] = {
         "amount",
         "price",
     ],
-    "complete_set_minted": ["yes_order_id", "no_order_id", "market_id", "amount"],
-    "complete_set_merged": ["yes_order_id", "no_order_id", "market_id", "amount"],
+    "complete_set_minted": ["order_ids", "market_id", "amount"],
+    "complete_set_merged": ["order_ids", "market_id", "amount"],
     "market_resolved": ["market_id", "outcome"],
     "redeemed": ["market_id", "owner", "payout"],
     "refunded": ["market_id", "owner", "payout"],

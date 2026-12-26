@@ -5,7 +5,7 @@ use stellar_axelar_gateway::executable::{AxelarExecutableInterface, CustomAxelar
 use stellar_axelar_std::soroban_sdk::token::TokenClient;
 use stellar_axelar_std::{
     contract, contracterror, contractevent, contractimpl, contracttype, soroban_sdk, Address,
-    AxelarExecutable, Bytes, BytesN, Env, String,
+    AxelarExecutable, Bytes, BytesN, Env, String, Vec,
 };
 
 /// 1 USDC = 10^7 stroops; prices are in the same 7-decimal scale.
@@ -13,14 +13,22 @@ const PRICE_SCALE: i128 = 10_000_000;
 /// Share scale: 1 share = 1 USDC at resolution. Amounts may be fractional,
 /// down to one stroop of a share.
 const SHARE: i128 = 10_000_000;
+#[cfg(test)]
 const OUTCOME_YES: u32 = 0;
+#[cfg(test)]
 const OUTCOME_NO: u32 = 1;
 const VOID_OUTCOME: u32 = 255;
 const SIDE_BUY: u32 = 0;
 const SIDE_SELL: u32 = 1;
 
+/// Cap the number of outcomes so orders, storage, and the indexer stay bounded.
+const MIN_OUTCOME_COUNT: u32 = 2;
+const MAX_OUTCOME_COUNT: u32 = 32;
+/// Maximum metadata URI length. Metadata itself is off-chain.
+const MAX_METADATA_URI_LEN: u32 = 512;
+
 /// Wire-format version, must match `src/ResultPayload.sol::VERSION`.
-const PAYLOAD_VERSION: u8 = 1;
+const PAYLOAD_VERSION: u8 = 2;
 /// Fixed payload length, must match `src/ResultPayload.sol::LENGTH`.
 const PAYLOAD_LEN: u32 = 43;
 
@@ -29,8 +37,14 @@ const PAYLOAD_LEN: u32 = 43;
 const MIN_CLOSE_DELAY: u64 = 24 * 60 * 60;
 /// Reject markets whose close time is more than a year away.
 const MAX_CLOSE_DELAY: u64 = 365 * 24 * 60 * 60;
-/// Refunds cannot start until this long after close, giving the keeper time to
-/// deliver a result. Once this passes, resolution is no longer accepted.
+/// Keep the market lead time aligned with the legacy policy: a result cannot
+/// become knowable before the market has had time to attract a real book.
+const MIN_LEAD_TIME: u64 = 72 * 60 * 60;
+/// Betting must stop at least this long before Polymarket's result time.
+const MIN_CLOSE_MARGIN: u64 = 24 * 60 * 60;
+/// Refunds cannot start until this long after the result time, giving the
+/// keeper time to deliver a result. Once this passes, resolution is no longer
+/// accepted.
 const REFUND_GRACE: u64 = 7 * 24 * 60 * 60;
 
 const INSTANCE_TTL_THRESHOLD: u32 = 30 * 17_280;
@@ -41,16 +55,21 @@ const PERSISTENT_TTL_EXTEND_TO: u32 = 60 * 17_280;
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Market {
+    pub outcome_count: u32,
     pub close_at: u64,
-    /// First timestamp at which holders can take the 50% refund. Resolution is
+    /// Polymarket's result time. Betting must close before this.
+    pub end_time: u64,
+    /// First timestamp at which holders can take the refund. Resolution is
     /// rejected from this timestamp onward.
     pub refund_after: u64,
     pub resolved: bool,
     pub winning_outcome: u32,
-    pub yes_supply: i128,
-    pub no_supply: i128,
-    /// USDC backing complete sets. Before resolution this equals each supply.
+    /// Supply per outcome; before resolution every entry equals collateral.
+    pub supplies: Vec<i128>,
+    /// USDC backing complete sets.
     pub collateral: i128,
+    pub metadata_hash: BytesN<32>,
+    pub metadata_uri: String,
 }
 
 #[contracttype]
@@ -122,13 +141,20 @@ pub enum ContractError {
     RefundNotOpen = 32,
     NothingToRefund = 33,
     RefundWindowOpen = 34,
+    InvalidMetadata = 35,
+    InvalidOutcomeCount = 36,
+    InvalidSchedule = 37,
 }
 
 #[contractevent]
 pub struct MarketCreated {
     pub market_id: BytesN<32>,
+    pub outcome_count: u32,
     pub close_at: u64,
+    pub end_time: u64,
     pub refund_after: u64,
+    pub metadata_hash: BytesN<32>,
+    pub metadata_uri: String,
 }
 
 #[contractevent]
@@ -184,16 +210,14 @@ pub struct TradeMatched {
 
 #[contractevent]
 pub struct CompleteSetMinted {
-    pub yes_order_id: u64,
-    pub no_order_id: u64,
+    pub order_ids: Vec<u64>,
     pub market_id: BytesN<32>,
     pub amount: i128,
 }
 
 #[contractevent]
 pub struct CompleteSetMerged {
-    pub yes_order_id: u64,
-    pub no_order_id: u64,
+    pub order_ids: Vec<u64>,
     pub market_id: BytesN<32>,
     pub amount: i128,
 }
@@ -235,6 +259,13 @@ pub struct TrustedRelaySet {
 }
 
 #[contractevent]
+pub struct BettingClosedEarly {
+    pub market_id: BytesN<32>,
+    pub closed_at: u64,
+    pub by: Address,
+}
+
+#[contractevent]
 pub struct ResultApplied {
     pub market_id: BytesN<32>,
     pub outcome: u32,
@@ -270,7 +301,8 @@ impl CustomAxelarExecutable for PredictionMarket {
             _ => return Err(ContractError::UntrustedSender),
         }
         let decoded = decode_payload(env, &payload)?;
-        if decoded.outcome_count != 2 {
+        let market = read_market(env, &decoded.market_id).ok_or(ContractError::MarketNotFound)?;
+        if decoded.outcome_count as u32 != market.outcome_count {
             return Err(ContractError::UnsupportedOutcomeCount);
         }
         apply_resolution(
@@ -315,11 +347,21 @@ impl PredictionMarket {
     pub fn create_market(
         env: &Env,
         market_id: BytesN<32>,
+        outcome_count: u32,
         close_at: u64,
+        end_time: u64,
         refund_after: u64,
+        metadata_hash: BytesN<32>,
+        metadata_uri: String,
     ) -> Result<(), ContractError> {
         read_owner(env).require_auth();
         touch_instance(env);
+        if outcome_count < MIN_OUTCOME_COUNT || outcome_count > MAX_OUTCOME_COUNT {
+            return Err(ContractError::InvalidOutcomeCount);
+        }
+        if metadata_uri.len() > MAX_METADATA_URI_LEN {
+            return Err(ContractError::InvalidMetadata);
+        }
         let now = env.ledger().timestamp();
         let earliest_close = now
             .checked_add(MIN_CLOSE_DELAY)
@@ -330,7 +372,19 @@ impl PredictionMarket {
         if close_at < earliest_close || close_at > latest_close {
             return Err(ContractError::InvalidClose);
         }
-        let earliest_refund = close_at
+        let earliest_end = now
+            .checked_add(MIN_LEAD_TIME)
+            .ok_or(ContractError::Overflow)?;
+        if end_time < earliest_end || end_time > latest_close {
+            return Err(ContractError::InvalidSchedule);
+        }
+        let latest_betting_close = end_time
+            .checked_sub(MIN_CLOSE_MARGIN)
+            .ok_or(ContractError::InvalidSchedule)?;
+        if close_at > latest_betting_close {
+            return Err(ContractError::InvalidSchedule);
+        }
+        let earliest_refund = end_time
             .checked_add(REFUND_GRACE)
             .ok_or(ContractError::Overflow)?;
         if refund_after < earliest_refund {
@@ -339,20 +393,33 @@ impl PredictionMarket {
         if read_market(env, &market_id).is_some() {
             return Err(ContractError::MarketExists);
         }
+        let mut supplies = Vec::new(env);
+        let mut i = 0u32;
+        while i < outcome_count {
+            supplies.push_back(0i128);
+            i += 1;
+        }
         let market = Market {
+            outcome_count,
             close_at,
+            end_time,
             refund_after,
             resolved: false,
             winning_outcome: VOID_OUTCOME,
-            yes_supply: 0,
-            no_supply: 0,
+            supplies,
             collateral: 0,
+            metadata_hash: metadata_hash.clone(),
+            metadata_uri: metadata_uri.clone(),
         };
         write_market(env, &market_id, &market);
         MarketCreated {
             market_id,
+            outcome_count,
             close_at,
+            end_time,
             refund_after,
+            metadata_hash,
+            metadata_uri,
         }
         .publish(env);
         Ok(())
@@ -388,6 +455,58 @@ impl PredictionMarket {
         Ok(())
     }
 
+    /// Stop betting early. This only moves close_at earlier, never later.
+    pub fn close_betting_early(
+        env: &Env,
+        caller: Address,
+        market_id: BytesN<32>,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+        if caller != read_owner(env) {
+            return Err(ContractError::NotOwner);
+        }
+        touch_instance(env);
+        let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
+        if market.resolved {
+            return Err(ContractError::MarketResolved);
+        }
+        let now = env.ledger().timestamp();
+        if now < market.close_at {
+            market.close_at = now;
+            write_market(env, &market_id, &market);
+            BettingClosedEarly {
+                market_id,
+                closed_at: now,
+                by: caller,
+            }
+            .publish(env);
+        }
+        Ok(())
+    }
+
+    /// Anchor a metadata document to the market. The metadata itself stays
+    /// off-chain; only its hash and URI are stored here.
+    pub fn set_metadata(
+        env: &Env,
+        market_id: BytesN<32>,
+        metadata_hash: BytesN<32>,
+        metadata_uri: String,
+    ) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        if metadata_uri.len() > MAX_METADATA_URI_LEN {
+            return Err(ContractError::InvalidMetadata);
+        }
+        let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
+        if market.resolved {
+            return Err(ContractError::MarketResolved);
+        }
+        market.metadata_hash = metadata_hash;
+        market.metadata_uri = metadata_uri;
+        write_market(env, &market_id, &market);
+        Ok(())
+    }
+
     // ---------------------------------------------------------------------
     // Primary market: split / merge / transfer
     // ---------------------------------------------------------------------
@@ -409,11 +528,14 @@ impl PredictionMarket {
 
         usdc(env).transfer(&owner, &env.current_contract_address(), &amount);
         market.collateral = add(market.collateral, amount)?;
-        market.yes_supply = add(market.yes_supply, amount)?;
-        market.no_supply = add(market.no_supply, amount)?;
+        let mut i = 0u32;
+        while i < market.outcome_count {
+            let supply = add(supply_at(&market, i)?, amount)?;
+            set_supply(&mut market, i, supply)?;
+            credit(env, &market_id, i, &owner, amount)?;
+            i += 1;
+        }
         write_market(env, &market_id, &market);
-        credit(env, &market_id, OUTCOME_YES, &owner, amount)?;
-        credit(env, &market_id, OUTCOME_NO, &owner, amount)?;
 
         Split {
             market_id,
@@ -441,16 +563,21 @@ impl PredictionMarket {
         if market.resolved {
             return Err(ContractError::MarketResolved);
         }
-        if read_balance(env, &market_id, OUTCOME_YES, &owner) < amount
-            || read_balance(env, &market_id, OUTCOME_NO, &owner) < amount
-        {
-            return Err(ContractError::InsufficientBalance);
+        let mut i = 0u32;
+        while i < market.outcome_count {
+            if read_balance(env, &market_id, i, &owner) < amount {
+                return Err(ContractError::InsufficientBalance);
+            }
+            i += 1;
         }
 
-        debit(env, &market_id, OUTCOME_YES, &owner, amount)?;
-        debit(env, &market_id, OUTCOME_NO, &owner, amount)?;
-        market.yes_supply = sub(market.yes_supply, amount)?;
-        market.no_supply = sub(market.no_supply, amount)?;
+        i = 0;
+        while i < market.outcome_count {
+            debit(env, &market_id, i, &owner, amount)?;
+            let supply = sub(supply_at(&market, i)?, amount)?;
+            set_supply(&mut market, i, supply)?;
+            i += 1;
+        }
         market.collateral = sub(market.collateral, amount)?;
         write_market(env, &market_id, &market);
         usdc(env).transfer(&env.current_contract_address(), &owner, &amount);
@@ -475,7 +602,6 @@ impl PredictionMarket {
         from.require_auth();
         touch_instance(env);
         require_not_paused(env)?;
-        require_outcome(outcome)?;
         if amount <= 0 {
             return Err(ContractError::InvalidAmount);
         }
@@ -484,6 +610,7 @@ impl PredictionMarket {
         }
         let market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
         require_open(env, &market)?;
+        require_outcome(outcome, market.outcome_count)?;
         move_balance(env, &market_id, outcome, &from, &to, amount)?;
         OutcomeTransferred {
             market_id,
@@ -512,7 +639,6 @@ impl PredictionMarket {
         owner.require_auth();
         touch_instance(env);
         require_not_paused(env)?;
-        require_outcome(outcome)?;
         if side != SIDE_BUY && side != SIDE_SELL {
             return Err(ContractError::InvalidSide);
         }
@@ -524,6 +650,7 @@ impl PredictionMarket {
         }
         let market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
         require_open(env, &market)?;
+        require_outcome(outcome, market.outcome_count)?;
 
         let escrow = if side == SIDE_BUY {
             buy_cost(price, amount)?
@@ -700,187 +827,237 @@ impl PredictionMarket {
         Ok(())
     }
 
-    /// Two buyers of opposite outcomes mint a complete set. Their prices must
-    /// sum to exactly 1 USDC.
-    pub fn match_buy_orders(
+    /// Buy one order in every outcome at prices that sum to exactly 1 USDC.
+    /// The caller supplies order ids in outcome order: ids[0] is outcome 0.
+    pub fn match_complete_set_buy(
         env: &Env,
-        yes_order_id: u64,
-        no_order_id: u64,
+        market_id: BytesN<32>,
+        order_ids: Vec<u64>,
         amount: i128,
     ) -> Result<(), ContractError> {
         touch_instance(env);
         require_not_paused(env)?;
-        if yes_order_id == no_order_id {
-            return Err(ContractError::SameOrder);
-        }
-        let mut yes = read_order(env, yes_order_id).ok_or(ContractError::OrderNotFound)?;
-        let mut no = read_order(env, no_order_id).ok_or(ContractError::OrderNotFound)?;
-        if !yes.active || !no.active {
-            return Err(ContractError::OrderInactive);
-        }
-        if yes.side != SIDE_BUY || no.side != SIDE_BUY {
-            return Err(ContractError::IncompatibleOrders);
-        }
-        if yes.market_id != no.market_id || yes.outcome != OUTCOME_YES || no.outcome != OUTCOME_NO {
-            return Err(ContractError::IncompatibleOrders);
-        }
-        if yes.owner == no.owner {
-            return Err(ContractError::SelfTrade);
-        }
         if amount <= 0 {
             return Err(ContractError::InvalidAmount);
         }
-        if amount > yes.remaining || amount > no.remaining {
-            return Err(ContractError::Overfill);
+        let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
+        require_open(env, &market)?;
+        if order_ids.len() != market.outcome_count {
+            return Err(ContractError::IncompatibleOrders);
         }
-        if add(yes.price, no.price)? != PRICE_SCALE {
+
+        let mut orders: Vec<Order> = Vec::new(env);
+        let mut price_sum = 0i128;
+        let mut i = 0u32;
+        while i < market.outcome_count {
+            let order_id = order_ids.get(i).ok_or(ContractError::OrderNotFound)?;
+            let order = read_order(env, order_id).ok_or(ContractError::OrderNotFound)?;
+            if !order.active {
+                return Err(ContractError::OrderInactive);
+            }
+            if order.market_id != market_id || order.side != SIDE_BUY || order.outcome != i {
+                return Err(ContractError::IncompatibleOrders);
+            }
+            if amount > order.remaining {
+                return Err(ContractError::Overfill);
+            }
+            let mut j = 0u32;
+            while j < i {
+                let other = orders.get(j).ok_or(ContractError::IncompatibleOrders)?;
+                if other.owner == order.owner {
+                    return Err(ContractError::SelfTrade);
+                }
+                j += 1;
+            }
+            price_sum = add(price_sum, order.price)?;
+            orders.push_back(order);
+            i += 1;
+        }
+        if price_sum != PRICE_SCALE {
             return Err(ContractError::PriceMismatch);
         }
-        let mut market = read_market(env, &yes.market_id).ok_or(ContractError::MarketNotFound)?;
-        require_open(env, &market)?;
 
-        let escrow_yes = mul_div(yes.price, amount, SHARE)?;
-        if escrow_yes <= 0 {
-            return Err(ContractError::InvalidAmount);
+        // Split the 1 USDC complete-set value across the legs. Floors are used
+        // for every leg except the last, which absorbs the rounding remainder.
+        let mut costs: Vec<i128> = Vec::new(env);
+        let mut paid = 0i128;
+        i = 0;
+        while i < market.outcome_count {
+            let order = orders.get(i).ok_or(ContractError::OrderNotFound)?;
+            let cost = if i == market.outcome_count - 1 {
+                sub(amount, paid)?
+            } else {
+                let value = mul_div(order.price, amount, SHARE)?;
+                if value <= 0 {
+                    return Err(ContractError::InvalidAmount);
+                }
+                paid = add(paid, value)?;
+                value
+            };
+            if cost > order.escrow {
+                return Err(ContractError::Overfill);
+            }
+            costs.push_back(cost);
+            i += 1;
         }
-        let escrow_no = sub(amount, escrow_yes)?;
-        if escrow_yes > yes.escrow || escrow_no > no.escrow {
-            return Err(ContractError::Overfill);
+
+        i = 0;
+        while i < market.outcome_count {
+            let mut order = orders.get(i).ok_or(ContractError::OrderNotFound)?;
+            let cost = costs.get(i).ok_or(ContractError::InvalidAmount)?;
+            order.escrow = sub(order.escrow, cost)?;
+            order.remaining = sub(order.remaining, amount)?;
+            let supply = add(supply_at(&market, i)?, amount)?;
+            set_supply(&mut market, i, supply)?;
+            credit(env, &market_id, i, &order.owner, amount)?;
+            if order.remaining == 0 {
+                if order.escrow > 0 {
+                    usdc(env).transfer(
+                        &env.current_contract_address(),
+                        &order.owner,
+                        &order.escrow,
+                    );
+                    order.escrow = 0;
+                }
+                order.active = false;
+            }
+            write_order(
+                env,
+                order_ids.get(i).ok_or(ContractError::OrderNotFound)?,
+                &order,
+            );
+            orders.set(i, order);
+            i += 1;
         }
-
-        yes.escrow = sub(yes.escrow, escrow_yes)?;
-        no.escrow = sub(no.escrow, escrow_no)?;
-        yes.remaining = sub(yes.remaining, amount)?;
-        no.remaining = sub(no.remaining, amount)?;
-
         market.collateral = add(market.collateral, amount)?;
-        market.yes_supply = add(market.yes_supply, amount)?;
-        market.no_supply = add(market.no_supply, amount)?;
-        write_market(env, &yes.market_id, &market);
-        credit(env, &yes.market_id, OUTCOME_YES, &yes.owner, amount)?;
-        credit(env, &yes.market_id, OUTCOME_NO, &no.owner, amount)?;
-
-        let token = usdc(env);
-        if yes.remaining == 0 {
-            if yes.escrow > 0 {
-                token.transfer(&env.current_contract_address(), &yes.owner, &yes.escrow);
-                yes.escrow = 0;
-            }
-            yes.active = false;
-        }
-        if no.remaining == 0 {
-            if no.escrow > 0 {
-                token.transfer(&env.current_contract_address(), &no.owner, &no.escrow);
-                no.escrow = 0;
-            }
-            no.active = false;
-        }
-        write_order(env, yes_order_id, &yes);
-        write_order(env, no_order_id, &no);
+        write_market(env, &market_id, &market);
         CompleteSetMinted {
-            yes_order_id,
-            no_order_id,
-            market_id: yes.market_id,
+            order_ids,
+            market_id,
             amount,
         }
         .publish(env);
         Ok(())
     }
 
-    /// Two sellers of opposite outcomes merge a complete set. Their prices must
-    /// sum to exactly 1 USDC.
+    /// Sell one order in every outcome at prices that sum to exactly 1 USDC.
+    pub fn match_complete_set_sell(
+        env: &Env,
+        market_id: BytesN<32>,
+        order_ids: Vec<u64>,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        touch_instance(env);
+        require_not_paused(env)?;
+        if amount <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
+        require_open(env, &market)?;
+        if order_ids.len() != market.outcome_count {
+            return Err(ContractError::IncompatibleOrders);
+        }
+
+        let mut orders: Vec<Order> = Vec::new(env);
+        let mut price_sum = 0i128;
+        let mut i = 0u32;
+        while i < market.outcome_count {
+            let order_id = order_ids.get(i).ok_or(ContractError::OrderNotFound)?;
+            let order = read_order(env, order_id).ok_or(ContractError::OrderNotFound)?;
+            if !order.active {
+                return Err(ContractError::OrderInactive);
+            }
+            if order.market_id != market_id || order.side != SIDE_SELL || order.outcome != i {
+                return Err(ContractError::IncompatibleOrders);
+            }
+            if amount > order.remaining || amount > order.escrow {
+                return Err(ContractError::Overfill);
+            }
+            let mut j = 0u32;
+            while j < i {
+                let other = orders.get(j).ok_or(ContractError::IncompatibleOrders)?;
+                if other.owner == order.owner {
+                    return Err(ContractError::SelfTrade);
+                }
+                j += 1;
+            }
+            price_sum = add(price_sum, order.price)?;
+            orders.push_back(order);
+            i += 1;
+        }
+        if price_sum != PRICE_SCALE {
+            return Err(ContractError::PriceMismatch);
+        }
+
+        let mut paid = 0i128;
+        i = 0;
+        while i < market.outcome_count {
+            let mut order = orders.get(i).ok_or(ContractError::OrderNotFound)?;
+            let payment = if i == market.outcome_count - 1 {
+                sub(amount, paid)?
+            } else {
+                let payment = mul_div(order.price, amount, SHARE)?;
+                if payment <= 0 {
+                    return Err(ContractError::InvalidAmount);
+                }
+                paid = add(paid, payment)?;
+                payment
+            };
+            debit(env, &market_id, i, &env.current_contract_address(), amount)?;
+            let supply = sub(supply_at(&market, i)?, amount)?;
+            set_supply(&mut market, i, supply)?;
+            order.escrow = sub(order.escrow, amount)?;
+            order.remaining = sub(order.remaining, amount)?;
+            if order.remaining == 0 {
+                order.escrow = 0;
+                order.active = false;
+            }
+            usdc(env).transfer(&env.current_contract_address(), &order.owner, &payment);
+            write_order(
+                env,
+                order_ids.get(i).ok_or(ContractError::OrderNotFound)?,
+                &order,
+            );
+            orders.set(i, order);
+            i += 1;
+        }
+        market.collateral = sub(market.collateral, amount)?;
+        write_market(env, &market_id, &market);
+        CompleteSetMerged {
+            order_ids,
+            market_id,
+            amount,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    /// Binary compatibility wrapper for the old YES/NO call.
+    pub fn match_buy_orders(
+        env: &Env,
+        yes_order_id: u64,
+        no_order_id: u64,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        let yes = read_order(env, yes_order_id).ok_or(ContractError::OrderNotFound)?;
+        let mut ids = Vec::new(env);
+        ids.push_back(yes_order_id);
+        ids.push_back(no_order_id);
+        Self::match_complete_set_buy(env, yes.market_id, ids, amount)
+    }
+
+    /// Binary compatibility wrapper for the old YES/NO call.
     pub fn match_sell_orders(
         env: &Env,
         yes_order_id: u64,
         no_order_id: u64,
         amount: i128,
     ) -> Result<(), ContractError> {
-        touch_instance(env);
-        require_not_paused(env)?;
-        if yes_order_id == no_order_id {
-            return Err(ContractError::SameOrder);
-        }
-        let mut yes = read_order(env, yes_order_id).ok_or(ContractError::OrderNotFound)?;
-        let mut no = read_order(env, no_order_id).ok_or(ContractError::OrderNotFound)?;
-        if !yes.active || !no.active {
-            return Err(ContractError::OrderInactive);
-        }
-        if yes.side != SIDE_SELL || no.side != SIDE_SELL {
-            return Err(ContractError::IncompatibleOrders);
-        }
-        if yes.market_id != no.market_id || yes.outcome != OUTCOME_YES || no.outcome != OUTCOME_NO {
-            return Err(ContractError::IncompatibleOrders);
-        }
-        if yes.owner == no.owner {
-            return Err(ContractError::SelfTrade);
-        }
-        if amount <= 0 {
-            return Err(ContractError::InvalidAmount);
-        }
-        if amount > yes.remaining || amount > no.remaining {
-            return Err(ContractError::Overfill);
-        }
-        if add(yes.price, no.price)? != PRICE_SCALE {
-            return Err(ContractError::PriceMismatch);
-        }
-        let mut market = read_market(env, &yes.market_id).ok_or(ContractError::MarketNotFound)?;
-        require_open(env, &market)?;
-
-        let pay_yes = mul_div(yes.price, amount, SHARE)?;
-        if pay_yes <= 0 {
-            return Err(ContractError::InvalidAmount);
-        }
-        let pay_no = sub(amount, pay_yes)?;
-
-        debit(
-            env,
-            &yes.market_id,
-            OUTCOME_YES,
-            &env.current_contract_address(),
-            amount,
-        )?;
-        debit(
-            env,
-            &yes.market_id,
-            OUTCOME_NO,
-            &env.current_contract_address(),
-            amount,
-        )?;
-        market.yes_supply = sub(market.yes_supply, amount)?;
-        market.no_supply = sub(market.no_supply, amount)?;
-        market.collateral = sub(market.collateral, amount)?;
-        write_market(env, &yes.market_id, &market);
-
-        let token = usdc(env);
-        if pay_yes > 0 {
-            token.transfer(&env.current_contract_address(), &yes.owner, &pay_yes);
-        }
-        if pay_no > 0 {
-            token.transfer(&env.current_contract_address(), &no.owner, &pay_no);
-        }
-
-        yes.escrow = sub(yes.escrow, amount)?;
-        yes.remaining = sub(yes.remaining, amount)?;
-        no.escrow = sub(no.escrow, amount)?;
-        no.remaining = sub(no.remaining, amount)?;
-        if yes.remaining == 0 {
-            yes.escrow = 0;
-            yes.active = false;
-        }
-        if no.remaining == 0 {
-            no.escrow = 0;
-            no.active = false;
-        }
-        write_order(env, yes_order_id, &yes);
-        write_order(env, no_order_id, &no);
-        CompleteSetMerged {
-            yes_order_id,
-            no_order_id,
-            market_id: yes.market_id,
-            amount,
-        }
-        .publish(env);
-        Ok(())
+        let yes = read_order(env, yes_order_id).ok_or(ContractError::OrderNotFound)?;
+        let mut ids = Vec::new(env);
+        ids.push_back(yes_order_id);
+        ids.push_back(no_order_id);
+        Self::match_complete_set_sell(env, yes.market_id, ids, amount)
     }
 
     // ---------------------------------------------------------------------
@@ -900,24 +1077,40 @@ impl PredictionMarket {
         if !market.resolved {
             return Err(ContractError::MarketNotResolved);
         }
-        let yes = read_balance(env, &market_id, OUTCOME_YES, &owner);
-        let no = read_balance(env, &market_id, OUTCOME_NO, &owner);
-        if yes == 0 && no == 0 {
+
+        let mut total = 0i128;
+        let mut winning = 0i128;
+        let mut i = 0u32;
+        while i < market.outcome_count {
+            let balance = read_balance(env, &market_id, i, &owner);
+            total = add(total, balance)?;
+            if market.winning_outcome != VOID_OUTCOME && market.winning_outcome == i {
+                winning = add(winning, balance)?;
+            }
+            i += 1;
+        }
+        if total == 0 {
             return Err(ContractError::NothingToRedeem);
         }
 
         let payout = if market.winning_outcome == VOID_OUTCOME {
-            add(yes, no)? / 2
-        } else if market.winning_outcome == OUTCOME_YES {
-            yes
+            total
+                .checked_div(market.outcome_count as i128)
+                .ok_or(ContractError::InvalidAmount)?
         } else {
-            no
+            winning
         };
 
-        write_balance(env, &market_id, OUTCOME_YES, &owner, 0)?;
-        write_balance(env, &market_id, OUTCOME_NO, &owner, 0)?;
-        market.yes_supply = sub(market.yes_supply, yes)?;
-        market.no_supply = sub(market.no_supply, no)?;
+        i = 0;
+        while i < market.outcome_count {
+            let balance = read_balance(env, &market_id, i, &owner);
+            if balance > 0 {
+                write_balance(env, &market_id, i, &owner, 0)?;
+                let supply = sub(supply_at(&market, i)?, balance)?;
+                set_supply(&mut market, i, supply)?;
+            }
+            i += 1;
+        }
         market.collateral = sub(market.collateral, payout)?;
         write_market(env, &market_id, &market);
         if payout > 0 {
@@ -933,9 +1126,10 @@ impl PredictionMarket {
         Ok(payout)
     }
 
-    /// Refund every free YES/NO share at 50% after the resolution deadline.
-    /// Sell orders must be cancelled first so their escrowed shares return to
-    /// the owner. Buy escrow is refunded by cancelling the order.
+    /// Refund every free outcome share at 1/N of a complete set after the
+    /// resolution deadline. Sell orders must be cancelled first so their
+    /// escrowed shares return to the owner. Buy escrow is refunded by
+    /// cancelling the order.
     pub fn refund(env: &Env, owner: Address, market_id: BytesN<32>) -> Result<i128, ContractError> {
         owner.require_auth();
         touch_instance(env);
@@ -947,17 +1141,29 @@ impl PredictionMarket {
             return Err(ContractError::RefundNotOpen);
         }
 
-        let yes = read_balance(env, &market_id, OUTCOME_YES, &owner);
-        let no = read_balance(env, &market_id, OUTCOME_NO, &owner);
-        if yes == 0 && no == 0 {
+        let mut total = 0i128;
+        let mut i = 0u32;
+        while i < market.outcome_count {
+            total = add(total, read_balance(env, &market_id, i, &owner))?;
+            i += 1;
+        }
+        if total == 0 {
             return Err(ContractError::NothingToRefund);
         }
+        let payout = total
+            .checked_div(market.outcome_count as i128)
+            .ok_or(ContractError::InvalidAmount)?;
 
-        let payout = add(yes, no)? / 2;
-        write_balance(env, &market_id, OUTCOME_YES, &owner, 0)?;
-        write_balance(env, &market_id, OUTCOME_NO, &owner, 0)?;
-        market.yes_supply = sub(market.yes_supply, yes)?;
-        market.no_supply = sub(market.no_supply, no)?;
+        i = 0;
+        while i < market.outcome_count {
+            let balance = read_balance(env, &market_id, i, &owner);
+            if balance > 0 {
+                write_balance(env, &market_id, i, &owner, 0)?;
+                let supply = sub(supply_at(&market, i)?, balance)?;
+                set_supply(&mut market, i, supply)?;
+            }
+            i += 1;
+        }
         market.collateral = sub(market.collateral, payout)?;
         write_market(env, &market_id, &market);
         if payout > 0 {
@@ -1074,14 +1280,17 @@ fn decode_payload(env: &Env, payload: &Bytes) -> Result<Decoded, ContractError> 
 }
 
 fn apply_resolution(env: &Env, market_id: BytesN<32>, outcome: u32) -> Result<(), ContractError> {
-    if outcome != OUTCOME_YES && outcome != OUTCOME_NO && outcome != VOID_OUTCOME {
+    let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
+    if outcome != VOID_OUTCOME && outcome >= market.outcome_count {
         return Err(ContractError::InvalidOutcome);
     }
-    let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
     if market.resolved {
         return Err(ContractError::MarketResolved);
     }
     if env.ledger().timestamp() < market.close_at {
+        return Err(ContractError::TooEarly);
+    }
+    if env.ledger().timestamp() < market.end_time {
         return Err(ContractError::TooEarly);
     }
     if env.ledger().timestamp() >= market.refund_after {
@@ -1238,10 +1447,25 @@ fn buy_cost(price: i128, amount: i128) -> Result<i128, ContractError> {
     Ok(cost)
 }
 
-fn require_outcome(outcome: u32) -> Result<(), ContractError> {
-    if outcome != OUTCOME_YES && outcome != OUTCOME_NO {
+fn require_outcome(outcome: u32, outcome_count: u32) -> Result<(), ContractError> {
+    if outcome >= outcome_count {
         return Err(ContractError::InvalidOutcome);
     }
+    Ok(())
+}
+
+fn supply_at(market: &Market, outcome: u32) -> Result<i128, ContractError> {
+    market
+        .supplies
+        .get(outcome)
+        .ok_or(ContractError::InvalidOutcome)
+}
+
+fn set_supply(market: &mut Market, outcome: u32, amount: i128) -> Result<(), ContractError> {
+    if outcome >= market.supplies.len() {
+        return Err(ContractError::InvalidOutcome);
+    }
+    market.supplies.set(outcome, amount);
     Ok(())
 }
 

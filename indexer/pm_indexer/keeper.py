@@ -146,6 +146,14 @@ class PolymarketMarket:
     active: bool = True
     closed: bool = False
     version: str = "unknown"
+    slug: str = ""
+    source_url: str = ""
+    description: str = ""
+    category: str = ""
+    tags: tuple[str, ...] = ()
+    image_url: str = ""
+    icon_url: str = ""
+    resolution_source: str = ""
 
     @property
     def stellar_market_id(self) -> str:
@@ -153,6 +161,17 @@ class PolymarketMarket:
 
     @classmethod
     def from_gamma(cls, row: dict[str, Any]) -> "PolymarketMarket":
+        events = row.get("events") or []
+        event_slug = ""
+        if isinstance(events, list) and events and isinstance(events[0], dict):
+            event_slug = str(events[0].get("slug") or "")
+        slug = str(row.get("slug") or event_slug)
+        tags = row.get("tags") or []
+        tag_values = tuple(
+            str(tag.get("label") or tag.get("slug"))
+            for tag in tags
+            if isinstance(tag, dict) and (tag.get("label") or tag.get("slug"))
+        )
         return cls(
             condition_id=normalize_condition_id(str(row["conditionId"])),
             question=str(row.get("question") or ""),
@@ -162,6 +181,18 @@ class PolymarketMarket:
             active=_bool(row.get("active", True)),
             closed=_bool(row.get("closed", False)),
             version=str(row.get("version") or "unknown").strip().lower(),
+            slug=slug,
+            source_url=(
+                f"https://polymarket.com/market/{slug}"
+                if slug
+                else f"https://polymarket.com/market/{normalize_condition_id(str(row['conditionId']))}"
+            ),
+            description=str(row.get("description") or ""),
+            category=str(row.get("category") or ""),
+            tags=tag_values,
+            image_url=str(row.get("image") or ""),
+            icon_url=str(row.get("icon") or ""),
+            resolution_source=str(row.get("resolutionSource") or ""),
         )
 
 
@@ -224,7 +255,16 @@ class ConditionalTokensReader(Protocol):
 class StellarMarketService(Protocol):
     def exists(self, condition_id: str) -> bool: ...
 
-    def create(self, condition_id: str, close_at: int, refund_after: int) -> str: ...
+    def create(
+        self,
+        condition_id: str,
+        outcome_count: int,
+        close_at: int,
+        end_time: int,
+        refund_after: int,
+        metadata_hash: bytes = b"",
+        metadata_uri: str = "",
+    ) -> str: ...
 
 
 class AlertSink(Protocol):
@@ -237,7 +277,11 @@ class KeeperMarket:
     question: str = ""
     stellar_market_id: str = ""
     close_at: int = 0
+    end_time: int = 0
     refund_after: int = 0
+    outcome_count: int = 2
+    metadata_hash: str = ""
+    metadata_uri: str = ""
     stellar_created: bool = False
     relay_registered: bool = False
     relayed: bool = False
@@ -391,9 +435,10 @@ class Keeper:
         state = self.store.get(cid)
         now = self.clock()
         if state is None or state.close_at == 0:
-            if len(market.outcomes) != 2:
+            outcome_count = len(market.outcomes)
+            if outcome_count < 2 or outcome_count > 32:
                 raise KeeperSkip(
-                    f"only binary markets are supported: {market.outcomes}"
+                    f"CTF market must have 2..32 outcomes: {market.outcomes}"
                 )
             if market.version.startswith("v2"):
                 raise KeeperSkip(
@@ -409,7 +454,13 @@ class Keeper:
             # settlement of a market the curator already created.
             if not market.active or market.closed:
                 raise KeeperSkip("Polymarket market is not active")
-            close_at = int(market.end_date.timestamp()) - self.close_buffer
+            end_time = int(market.end_date.timestamp())
+            close_buffer = max(self.close_buffer, 24 * 60 * 60)
+            close_at = end_time - close_buffer
+            if end_time < now + 72 * 60 * 60:
+                raise KeeperSkip(
+                    f"end time too soon: {end_time} < {now + 72 * 60 * 60}"
+                )
             if close_at < now + self.min_close_delay:
                 raise KeeperSkip(
                     f"close time too soon: {close_at} < {now + self.min_close_delay}"
@@ -423,7 +474,11 @@ class Keeper:
                 question=market.question,
                 stellar_market_id=market.stellar_market_id,
                 close_at=close_at,
-                refund_after=close_at + self.refund_grace,
+                end_time=end_time,
+                refund_after=end_time + self.refund_grace,
+                outcome_count=outcome_count,
+                metadata_hash=_metadata_hash(market),
+                metadata_uri=getattr(market, "source_url", "") or "",
             )
         else:
             state.question = market.question or state.question
@@ -441,7 +496,7 @@ class Keeper:
 
         if not (state.stellar_created and state.relay_registered):
             if not self.relay.supported(cid):
-                raise KeeperSkip("Condition is not a binary CTF market on Polygon")
+                raise KeeperSkip("Condition is not a 2..32 outcome CTF market on Polygon")
 
         if not state.stellar_created:
             exists = self.stellar.exists(cid)
@@ -450,7 +505,13 @@ class Keeper:
             else:
                 try:
                     stellar_tx = self.stellar.create(
-                        cid, state.close_at, state.refund_after
+                        cid,
+                        state.outcome_count,
+                        state.close_at,
+                        state.end_time,
+                        state.refund_after,
+                        bytes.fromhex(state.metadata_hash) if state.metadata_hash else b"",
+                        state.metadata_uri,
                     )
                 except Exception:
                     # Soroban RPC reads can lag a just-submitted create. If the
@@ -480,9 +541,9 @@ class Keeper:
             else:
                 outcome = self.ctf.outcome(cid)
                 if outcome is not None:
-                    if now < state.close_at:
+                    if now < (state.end_time or state.close_at):
                         raise KeeperSkip(
-                            "CTF result is available before the Stellar close time"
+                            "CTF result is available before the Stellar end time"
                         )
                     if now >= state.refund_after:
                         raise KeeperSkip(
@@ -575,17 +636,16 @@ class Web3Relay:
         return bool(self.relay.functions.markets(bytes32(condition_id)).call()[2])
 
     def supported(self, condition_id: str) -> bool:
-        return (
-            int(self.ctf.functions.getOutcomeSlotCount(bytes32(condition_id)).call())
-            == 2
-        )
+        slots = int(self.ctf.functions.getOutcomeSlotCount(bytes32(condition_id)).call())
+        return 2 <= slots <= 32
 
     def relayed(self, condition_id: str) -> bool:
         return bool(self.relay.functions.relayed(bytes32(condition_id)).call())
 
     def register(self, condition_id: str) -> str:
+        slots = int(self.ctf.functions.getOutcomeSlotCount(bytes32(condition_id)).call())
         return self._send(
-            self.relay.functions.registerMarket(bytes32(condition_id), CTF_SYSTEM, 2)
+            self.relay.functions.registerMarket(bytes32(condition_id), CTF_SYSTEM, slots)
         )
 
     def relay(self, condition_id: str) -> str:
@@ -623,17 +683,21 @@ class Web3Relay:
         denominator = self.ctf.functions.payoutDenominator(cid).call()
         if denominator == 0:
             return None
-        n0 = self.ctf.functions.payoutNumerators(cid, 0).call()
-        n1 = self.ctf.functions.payoutNumerators(cid, 1).call()
-        if n0 == denominator and n1 == 0:
-            return 0
-        if n1 == denominator and n0 == 0:
-            return 1
-        if n0 == n1:
+        count = int(self.ctf.functions.getOutcomeSlotCount(cid).call())
+        numerators = [
+            self.ctf.functions.payoutNumerators(cid, index).call()
+            for index in range(count)
+        ]
+        winners = [index for index, n in enumerate(numerators) if n == denominator]
+        if not winners and all(n == numerators[0] for n in numerators):
             return VOID_OUTCOME
+        if len(winners) == 1 and all(
+            n == 0 for index, n in enumerate(numerators) if index != winners[0]
+        ):
+            return winners[0]
         raise ValueError(
             f"ambiguous payout for {condition_id}: "
-            f"n0={n0} n1={n1} denominator={denominator}"
+            f"numerators={numerators} denominator={denominator}"
         )
 
 
@@ -658,13 +722,28 @@ class StellarCurator:
     def exists(self, condition_id: str) -> bool:
         return self.view.market(normalize_condition_id(condition_id)[2:]) is not None
 
-    def create(self, condition_id: str, close_at: int, refund_after: int) -> str:
+    def create(
+        self,
+        condition_id: str,
+        outcome_count: int,
+        close_at: int,
+        end_time: int,
+        refund_after: int,
+        metadata_hash: bytes = b"",
+        metadata_uri: str = "",
+    ) -> str:
         params = [
             SCVal.from_json_dict(
                 {"bytes": normalize_condition_id(condition_id)[2:]}
             ),
+            SCVal.from_json_dict({"u32": int(outcome_count)}),
             SCVal.from_json_dict({"u64": int(close_at)}),
+            SCVal.from_json_dict({"u64": int(end_time)}),
             SCVal.from_json_dict({"u64": int(refund_after)}),
+            SCVal.from_json_dict(
+                {"bytes": metadata_hash.hex() if metadata_hash else "00" * 32}
+            ),
+            SCVal.from_json_dict({"string": metadata_uri}),
         ]
         assembled = self.client.invoke(
             "create_market",
@@ -674,6 +753,21 @@ class StellarCurator:
         )
         result = assembled.sign_and_submit()
         return submitted_tx_hash(assembled, result)
+
+
+def _metadata_hash(market: PolymarketMarket) -> str:
+    import hashlib
+
+    payload = {
+        "version": 1,
+        "condition_id": market.condition_id,
+        "question": market.question,
+        "outcomes": list(market.outcomes),
+        "end_time": int(market.end_date.timestamp()),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
 
 
 def build_keeper(settings: Settings, dry_run: bool = False) -> Keeper:

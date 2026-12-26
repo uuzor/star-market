@@ -12,13 +12,13 @@ import {ResultPayload} from "./ResultPayload.sol";
 ///         result from Conditional Tokens and relays it to a settlement contract
 ///         on Stellar over Axelar GMP.
 /// @dev Trust model:
-///      - Registration is curator-gated (supported CTF binary markets only).
+///      - Registration is curator-gated (direct CTF markets, 2..32 outcomes).
 ///      - Relaying is permissionless once resolved; the caller pays Axelar gas.
 ///      - The result is read directly from CTF, so no off-chain input is trusted.
 ///      - Owner actions that redirect funds or ownership are delayed/two-step.
 ///
-///      Scope (v1): CTF binary conditions only. Polymarket V2 PositionManager
-///      markets are rejected at registration.
+///      Scope: direct CTF conditions with 2..32 outcomes. Polymarket V2
+///      PositionManager markets remain binary-only.
 contract PolymarketResultRelay {
     enum PositionSystem {
         CTF,
@@ -84,6 +84,7 @@ contract PolymarketResultRelay {
     error V2NotConfigured();
     error InvalidV2ConditionId(bytes32 marketId);
     error AmbiguousPayout(uint256 n0, uint256 n1, uint256 denominator);
+    error AmbiguousMultiPayout(uint256 denominator, uint8 outcomeCount);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -118,14 +119,18 @@ contract PolymarketResultRelay {
     // Curator
     // ---------------------------------------------------------------------
 
-    /// @notice Register a verified CTF binary condition. Rejects V2 and non-binary.
+    /// @notice Register a verified direct CTF condition with 2..32 outcomes.
+    ///         V2 PositionManager markets remain binary-only.
     function registerMarket(bytes32 marketId, PositionSystem system, uint8 outcomeSlotCount) external onlyOwner {
-        if (outcomeSlotCount != ResultPayload.OUTCOME_COUNT) revert UnsupportedArity(outcomeSlotCount);
+        if (outcomeSlotCount < ResultPayload.MIN_OUTCOME_COUNT || outcomeSlotCount > ResultPayload.MAX_OUTCOME_COUNT) {
+            revert UnsupportedArity(outcomeSlotCount);
+        }
         if (system == PositionSystem.CTF) {
             if (conditionalTokens.getOutcomeSlotCount(marketId) != outcomeSlotCount) {
                 revert MarketNotInCTF(marketId);
             }
         } else if (system == PositionSystem.PositionManagerV2) {
+            if (outcomeSlotCount != ResultPayload.BINARY_OUTCOME_COUNT) revert UnsupportedArity(outcomeSlotCount);
             if (address(positionManager) == address(0)) revert V2NotConfigured();
             // V2 condition IDs are bytes31 with a zero low byte; position IDs are
             // conditionId (outcome 0) and conditionId | 1 (outcome 1).
@@ -207,8 +212,9 @@ contract PolymarketResultRelay {
         if (msg.value == 0) revert GasRequired();
         if (msg.value < minGas) revert InsufficientGas(minGas, msg.value);
 
-        outcome = _resolve(marketId);
-        bytes memory payload = ResultPayload.encode(marketId, outcome, uint64(block.timestamp));
+        uint8 outcomeCount = markets[marketId].outcomeSlotCount;
+        outcome = _resolve(marketId, outcomeCount);
+        bytes memory payload = ResultPayload.encode(marketId, outcomeCount, outcome, uint64(block.timestamp));
 
         // Effects before interactions (also guarded by `relayed`).
         relayed[marketId] = true;
@@ -253,22 +259,42 @@ contract PolymarketResultRelay {
         revert AmbiguousPayout(payout0, payout1, V2_PAYOUT_UNIT);
     }
 
-    /// @dev Reads the final payout. Reverts if unresolved or neither a clean
-    ///      binary result nor an equal (void) split.
-    function _resolve(bytes32 marketId) internal view returns (uint8) {
+    /// @dev Reads the final payout. Only a single full winner or an equal
+    ///      (void) split is accepted; any partial split is rejected.
+    function _resolve(bytes32 marketId, uint8 outcomeCount) internal view returns (uint8) {
         if (markets[marketId].system == PositionSystem.PositionManagerV2) {
             return _resolveV2(marketId);
         }
         uint256 denominator = conditionalTokens.payoutDenominator(marketId);
         if (denominator == 0) revert MarketNotResolved(marketId);
 
-        uint256 n0 = conditionalTokens.payoutNumerators(marketId, 0);
-        uint256 n1 = conditionalTokens.payoutNumerators(marketId, 1);
+        if (outcomeCount == ResultPayload.BINARY_OUTCOME_COUNT) {
+            uint256 n0 = conditionalTokens.payoutNumerators(marketId, 0);
+            uint256 n1 = conditionalTokens.payoutNumerators(marketId, 1);
+            if (n0 == denominator && n1 == 0) return 0;
+            if (n1 == denominator && n0 == 0) return 1;
+            if (n0 == n1) return ResultPayload.VOID;
+            revert AmbiguousPayout(n0, n1, denominator);
+        }
 
-        if (n0 == denominator && n1 == 0) return 0;
-        if (n1 == denominator && n0 == 0) return 1;
-        if (n0 == n1) return ResultPayload.VOID;
-
-        revert AmbiguousPayout(n0, n1, denominator);
+        uint256 winner = type(uint256).max;
+        uint256 first;
+        bool equal = true;
+        bool hasPartial;
+        for (uint8 i; i < outcomeCount; i++) {
+            uint256 n = conditionalTokens.payoutNumerators(marketId, i);
+            if (i == 0) first = n;
+            if (n != first) equal = false;
+            if (n == denominator) {
+                if (winner != type(uint256).max) revert AmbiguousMultiPayout(denominator, outcomeCount);
+                winner = i;
+            } else if (n != 0) {
+                hasPartial = true;
+            }
+        }
+        if (equal) return ResultPayload.VOID;
+        if (hasPartial) revert AmbiguousMultiPayout(denominator, outcomeCount);
+        if (winner != type(uint256).max) return uint8(winner);
+        revert AmbiguousMultiPayout(denominator, outcomeCount);
     }
 }

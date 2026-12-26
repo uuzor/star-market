@@ -5,8 +5,7 @@ contract MockConditionalTokens {
     struct Cond {
         uint256 slotCount;
         uint256 denominator;
-        uint256 n0;
-        uint256 n1;
+        uint256[] numerators;
     }
 
     mapping(bytes32 => Cond) internal conds;
@@ -15,12 +14,21 @@ contract MockConditionalTokens {
         conds[id].slotCount = slotCount;
     }
 
-    /// @dev Sets numerators and derives denominator = n0 + n1 (unresolved => both 0).
     function setPayout(bytes32 id, uint256 n0, uint256 n1) external {
+        uint256[] memory nums = new uint256[](2);
+        nums[0] = n0;
+        nums[1] = n1;
+        setPayouts(id, nums);
+    }
+
+    function setPayouts(bytes32 id, uint256[] memory numerators) public {
         Cond storage c = conds[id];
-        c.n0 = n0;
-        c.n1 = n1;
-        c.denominator = n0 + n1;
+        c.numerators = numerators;
+        uint256 sum;
+        for (uint256 i; i < numerators.length; i++) {
+            sum += numerators[i];
+        }
+        c.denominator = sum;
     }
 
     function getOutcomeSlotCount(bytes32 id) external view returns (uint256) {
@@ -34,6 +42,6 @@ contract MockConditionalTokens {
     function payoutNumerators(bytes32 id, uint256 index) external view returns (uint256) {
         Cond storage c = conds[id];
         require(index < c.slotCount, "index out of range");
-        return index == 0 ? c.n0 : c.n1;
+        return c.numerators[index];
     }
 }

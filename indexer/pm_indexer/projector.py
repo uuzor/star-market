@@ -15,6 +15,7 @@ from .decode import DecodeError, decode_event
 from .models import (
     CompleteSet,
     Market,
+    MarketMetadata,
     Order,
     Position,
     RawEvent,
@@ -241,10 +242,15 @@ class Ingestor:
             self._market(
                 session,
                 p["market_id"],
+                outcome_count=int(p.get("outcome_count", 2)),
                 close_at=int(p["close_at"]),
+                end_time=int(p.get("end_time", 0)),
                 refund_after=int(p.get("refund_after", 0)),
+                metadata_hash=p.get("metadata_hash"),
+                metadata_uri=p.get("metadata_uri"),
                 event_id=event_id,
             )
+            self._metadata(session, p["market_id"], p, event_id)
         elif name == "split":
             self._split(session, p, event_id, 1)
         elif name == "merged":
@@ -273,28 +279,69 @@ class Ingestor:
         market_id: str,
         close_at: int | None = None,
         refund_after: int | None = None,
+        outcome_count: int | None = None,
+        end_time: int = 0,
+        metadata_hash: Any = None,
+        metadata_uri: str | None = None,
         event_id: int | None = None,
     ) -> Market:
         market = session.get(Market, market_id)
+        count = max(2, int(outcome_count or (market.outcome_count if market else 2) or 2))
         if market is None:
             market = Market(
                 market_id=market_id,
+                outcome_count=count,
                 close_at=close_at or 0,
+                end_time=end_time or 0,
                 refund_after=refund_after or 0,
                 resolved=False,
+                supplies=[0] * count,
                 yes_supply=0,
                 no_supply=0,
                 collateral=0,
+                metadata_hash=_hash_value(metadata_hash),
+                metadata_uri=metadata_uri,
                 created_event_id=event_id,
             )
             session.add(market)
-        elif close_at and not market.close_at:
-            market.close_at = close_at
+        else:
+            if close_at and not market.close_at:
+                market.close_at = close_at
+            if outcome_count is not None and market.outcome_count != count:
+                market.outcome_count = count
+            if end_time and not market.end_time:
+                market.end_time = end_time
+            if metadata_hash and not market.metadata_hash:
+                market.metadata_hash = _hash_value(metadata_hash)
+            if metadata_uri and not market.metadata_uri:
+                market.metadata_uri = metadata_uri
+        if not market.supplies or len(market.supplies) != market.outcome_count:
+            market.supplies = [0] * market.outcome_count
         if refund_after and not market.refund_after:
             market.refund_after = refund_after
         if event_id is not None:
             market.updated_event_id = event_id
         return market
+
+    def _metadata(
+        self, session: Session, market_id: str, p: dict[str, Any], event_id: int
+    ) -> None:
+        row = session.get(MarketMetadata, market_id)
+        if row is None:
+            row = MarketMetadata(
+                market_id=market_id,
+                condition_id=f"0x{market_id}",
+                tags=[],
+                outcomes=[],
+                raw={},
+            )
+            session.add(row)
+        row.metadata_hash = _hash_value(p.get("metadata_hash")) or row.metadata_hash
+        row.metadata_uri = p.get("metadata_uri") or row.metadata_uri
+        row.end_time = int(p.get("end_time") or row.end_time or 0)
+        # The contract only anchors the hash/URI; a later metadata fetch can
+        # fill title/tags/images without changing the money state.
+        row.raw = {**(row.raw or {}), "market_created_event_id": event_id}
 
     def _position(
         self,
@@ -327,15 +374,12 @@ class Ingestor:
     ) -> None:
         mid, owner, amount = p["market_id"], p["owner"], int(p["amount"])
         market = self._market(session, mid, event_id=event_id)
-        for outcome in (0, 1):
+        for outcome in range(market.outcome_count):
             self._position(session, mid, owner, outcome, sign * amount, event_id)
+            _set_supply(market, outcome, _supply(market, outcome) + sign * amount)
         if sign > 0:
-            market.yes_supply += amount
-            market.no_supply += amount
             market.collateral += amount
         else:
-            market.yes_supply = max(0, market.yes_supply - amount)
-            market.no_supply = max(0, market.no_supply - amount)
             market.collateral = max(0, market.collateral - amount)
 
     def _transfer(self, session: Session, p: dict[str, Any], event_id: int) -> None:
@@ -428,25 +472,32 @@ class Ingestor:
         self, session: Session, p: dict[str, Any], event_id: int, kind: str
     ) -> None:
         mid, amount = p["market_id"], int(p["amount"])
-        yes = session.get(Order, int(p["yes_order_id"]))
-        no = session.get(Order, int(p["no_order_id"]))
-        for order in (yes, no):
+        market = self._market(session, mid, event_id=event_id)
+        raw_ids = p.get("order_ids")
+        if isinstance(raw_ids, list):
+            order_ids = [int(value) for value in raw_ids]
+        else:
+            order_ids = [int(p["yes_order_id"]), int(p["no_order_id"])]
+        orders = [session.get(Order, order_id) for order_id in order_ids]
+        for order in orders:
             if order is not None:
                 order.remaining = max(0, order.remaining - amount)
                 order.status = "filled" if order.remaining == 0 else "open"
                 order.updated_event_id = event_id
-        market = self._market(session, mid, event_id=event_id)
+        for outcome in range(market.outcome_count):
+            _set_supply(
+                market,
+                outcome,
+                _supply(market, outcome) + (amount if kind == "mint" else -amount),
+            )
         if kind == "mint":
-            market.yes_supply += amount
-            market.no_supply += amount
             market.collateral += amount
-            if yes is not None:
-                self._position(session, mid, yes.owner, 0, amount, event_id)
-            if no is not None:
-                self._position(session, mid, no.owner, 1, amount, event_id)
+            for order in orders:
+                if order is not None:
+                    self._position(
+                        session, mid, order.owner, order.outcome, amount, event_id
+                    )
         else:
-            market.yes_supply = max(0, market.yes_supply - amount)
-            market.no_supply = max(0, market.no_supply - amount)
             market.collateral = max(0, market.collateral - amount)
         set_id = f"{kind}:{event_id}"
         if session.get(CompleteSet, set_id) is None:
@@ -455,8 +506,9 @@ class Ingestor:
                     id=set_id,
                     kind=kind,
                     market_id=mid,
-                    yes_order_id=int(p["yes_order_id"]),
-                    no_order_id=int(p["no_order_id"]),
+                    order_ids=order_ids,
+                    yes_order_id=order_ids[0] if len(order_ids) > 0 else None,
+                    no_order_id=order_ids[1] if len(order_ids) > 1 else None,
                     amount=amount,
                     tx_hash=_tx(session, event_id),
                     ledger=_ledger(session, event_id),
@@ -474,16 +526,43 @@ class Ingestor:
         mid, owner = p["market_id"], p["owner"]
         payout = int(p.get("payout", 0))
         market = self._market(session, mid, event_id=event_id)
-        for outcome in (0, 1):
+        for outcome in range(market.outcome_count):
             pos = session.get(Position, (mid, owner, outcome))
             if pos is not None:
-                if outcome == 0:
-                    market.yes_supply = max(0, market.yes_supply - pos.balance)
-                else:
-                    market.no_supply = max(0, market.no_supply - pos.balance)
+                _set_supply(
+                    market,
+                    outcome,
+                    max(0, _supply(market, outcome) - pos.balance),
+                )
                 pos.balance = 0
                 pos.updated_event_id = event_id
         market.collateral = max(0, market.collateral - payout)
+
+
+def _supply(market: Market, outcome: int) -> int:
+    values = market.supplies or []
+    return int(values[outcome]) if outcome < len(values) else 0
+
+
+def _set_supply(market: Market, outcome: int, value: int) -> None:
+    values = list(market.supplies or [])
+    if len(values) < market.outcome_count:
+        values.extend([0] * (market.outcome_count - len(values)))
+    values[outcome] = max(0, int(value))
+    market.supplies = values
+    if outcome == 0:
+        market.yes_supply = values[0]
+    elif outcome == 1:
+        market.no_supply = values[1]
+
+
+def _hash_value(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).hex()
+    text = str(value)
+    return text[2:] if text[:2].lower() == "0x" else text
 
 
 def _parse_time(value: Any) -> datetime | None:

@@ -21,9 +21,8 @@ export function Header() {
     location.pathname === "/" && categories.includes(rawCategory as (typeof categories)[number])
       ? (rawCategory as (typeof categories)[number])
       : null;
-  const { address, balance, kind, network, open, disconnect } = useWallet();
-  const networkLabel =
-    kind === "demo" ? "Stellar testnet · demo" : network.toUpperCase() === "TESTNET" ? "Stellar testnet" : network;
+  const { address, balance, network, open, disconnect } = useWallet();
+  const networkLabel = network.toUpperCase() === "TESTNET" ? "Stellar testnet" : network;
 
   const categoryPath = (category: string) => {
     const next = new URLSearchParams();
@@ -75,16 +74,16 @@ export function Header() {
             <Logo />
             <nav className="primary-nav" aria-label="Primary">
               <button
-                className={location.pathname === "/" ? "primary-nav__item primary-nav__item--active" : "primary-nav__item"}
+                className={location.pathname === "/" || location.pathname.startsWith("/market/") ? "primary-nav__item primary-nav__item--active" : "primary-nav__item"}
                 onClick={() => navigate("/")}
               >
                 Markets
               </button>
               <button
-                className={location.pathname === "/pools" ? "primary-nav__item primary-nav__item--active" : "primary-nav__item"}
-                onClick={() => navigate("/pools")}
+                className={location.pathname.startsWith("/settlements") ? "primary-nav__item primary-nav__item--active" : "primary-nav__item"}
+                onClick={() => navigate("/settlements")}
               >
-                Pools <span className="nav-badge">NEW</span>
+                Settlements
               </button>
               <button
                 className={location.pathname === "/create" ? "primary-nav__item primary-nav__item--active" : "primary-nav__item"}
@@ -118,11 +117,11 @@ export function Header() {
               <button
                 className="wallet-connected"
                 onClick={disconnect}
-                title={kind === "freighter" && balance !== null ? `${balance.toFixed(2)} USDC · disconnect` : "Disconnect wallet"}
+                title={balance !== null ? `${balance.toFixed(2)} USDC · disconnect` : "Disconnect wallet"}
               >
                 <i />
                 {address.slice(0, 5)}…{address.slice(-4)}
-                {kind === "freighter" && balance !== null && (
+                {balance !== null && (
                   <span className="wallet-connected__balance">{balance.toFixed(2)}</span>
                 )}
               </button>
@@ -156,7 +155,7 @@ export function Header() {
             {moreOpen && (
               <div className="category-more-menu">
                 <button onClick={() => { setMoreOpen(false); navigate("/create"); }}>List a market</button>
-                <button onClick={() => { setMoreOpen(false); navigate("/pools"); }}>Creator pools</button>
+                <button onClick={() => { setMoreOpen(false); navigate("/settlements"); }}>Settlements</button>
                 <a href="/#how-it-works" onClick={() => setMoreOpen(false)}>How it works</a>
                 <a href="https://github.com/uuzor/star-market" target="_blank" rel="noreferrer">Build on Stellar</a>
               </div>
@@ -177,6 +176,15 @@ export function Header() {
             />
           </form>
           <div className="mobile-nav__links">
+            <button
+              className={location.pathname.startsWith("/settlements") ? "mobile-nav__active" : ""}
+              onClick={() => {
+                setMenuOpen(false);
+                navigate("/settlements");
+              }}
+            >
+              Settlements
+            </button>
             <button
               className={location.pathname === "/create" ? "mobile-nav__active" : ""}
               onClick={() => {

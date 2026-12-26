@@ -73,16 +73,27 @@ class FakeCTF:
 class FakeStellar:
     def __init__(self) -> None:
         self.is_created = False
-        self.create_calls: list[tuple[str, int, int]] = []
+        self.create_calls: list[tuple[str, int, int, int, int]] = []
         self.fail: Exception | None = None
 
     def exists(self, condition_id: str) -> bool:
         return self.is_created
 
-    def create(self, condition_id: str, close_at: int, refund_after: int) -> str:
+    def create(
+        self,
+        condition_id: str,
+        outcome_count: int,
+        close_at: int,
+        end_time: int,
+        refund_after: int,
+        metadata_hash: bytes = b"",
+        metadata_uri: str = "",
+    ) -> str:
         if self.fail is not None:
             raise self.fail
-        self.create_calls.append((condition_id, close_at, refund_after))
+        self.create_calls.append(
+            (condition_id, outcome_count, close_at, end_time, refund_after)
+        )
         self.is_created = True
         return "stellar-create-tx"
 
@@ -128,8 +139,9 @@ def test_creates_stellar_market_and_registers_relay(tmp_path) -> None:
 
     assert results[0].status == "created"
     assert results[0].stellar_tx == "stellar-create-tx"
+    end_time = int(VALID_END.timestamp())
     assert stellar.create_calls == [
-        (CID, int(VALID_END.timestamp()) - 3600, int(VALID_END.timestamp()) - 3600 + 7 * 24 * 60 * 60)
+        (CID, 2, end_time - 24 * 60 * 60, end_time, end_time + 7 * 24 * 60 * 60)
     ]
     assert relay.registered_calls == [CID]
     assert relay.relay_calls == []
@@ -334,18 +346,31 @@ def test_stellar_curator_builds_create_market_call() -> None:
         view=FakeView(),
         client=FakeClient(),
     )
-    tx = curator.create(CID, 1_800_000_000, 1_800_604_800)
+    tx = curator.create(
+        CID,
+        3,
+        1_800_000_000,
+        1_800_086_400,
+        1_800_690_000,
+        b"\x11" * 32,
+        "ipfs://market",
+    )
 
     assert tx == "submitted"
     fn, params, source, signer = calls[0]
     assert fn == "create_market"
     assert MARKET_ID in params[0]
-    assert "1800000000" in params[1]
-    assert "1800604800" in params[2]
+    import json
+    assert json.loads(params[1])["u32"] == 3
+    assert json.loads(params[2])["u64"] == "1800000000"
+    assert json.loads(params[3])["u64"] == "1800086400"
+    assert json.loads(params[4])["u64"] == "1800690000"
+    assert json.loads(params[5])["bytes"] == "11" * 32
+    assert json.loads(params[6])["string"] == "ipfs://market"
     assert source == key.public_key and signer == key
 
 
-def test_does_not_relay_result_before_close(tmp_path) -> None:
+def test_does_not_relay_result_before_end_time(tmp_path) -> None:
     relay = FakeRelay()
     stellar = FakeStellar()
     keeper = _keeper(tmp_path, relay=relay, stellar=stellar, ctf=FakeCTF(outcome=0))
@@ -353,7 +378,7 @@ def test_does_not_relay_result_before_close(tmp_path) -> None:
     result = keeper.run_once([CID])[0]
 
     assert result.status == "skipped"
-    assert "before the Stellar close time" in (result.error or "")
+    assert "before the Stellar end time" in (result.error or "")
     assert relay.relay_calls == []
 
 
@@ -377,6 +402,9 @@ def test_ctf_outcome_mapping() -> None:
 
         def payoutNumerators(self, condition_id, index):
             return Call(self.numerators[index])
+
+        def getOutcomeSlotCount(self, condition_id):
+            return Call(len(self.numerators))
 
     class Contract:
         def __init__(self, denominator, numerators):
@@ -405,7 +433,16 @@ class FakeStellarLandedBeforeError(FakeStellar):
     def exists(self, condition_id: str) -> bool:
         return self.is_created
 
-    def create(self, condition_id: str, close_at: int, refund_after: int) -> str:
+    def create(
+        self,
+        condition_id: str,
+        outcome_count: int,
+        close_at: int,
+        end_time: int,
+        refund_after: int,
+        metadata_hash: bytes = b"",
+        metadata_uri: str = "",
+    ) -> str:
         self.is_created = True
         raise RuntimeError("RPC returned an error after submission")
 
@@ -430,5 +467,5 @@ def test_skips_condition_absent_from_ctf(tmp_path) -> None:
     stellar = FakeStellar()
     result = _keeper(tmp_path, relay=relay, stellar=stellar).run_once([CID])[0]
     assert result.status == "skipped"
-    assert "not a binary CTF market" in (result.error or "")
+    assert "2..32 outcome CTF market" in (result.error or "")
     assert stellar.create_calls == []

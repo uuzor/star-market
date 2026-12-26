@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUpRight,
   BarChart3,
@@ -15,79 +16,103 @@ import {
   ShieldCheck,
   Users,
 } from "lucide-react";
-import { activity, categories, getMarket, markets } from "../data";
-import { apiBookToUi, fetchApiBook, fetchLiveMarket } from "../lib/api";
+import { categories } from "../data";
+import {
+  apiBookToUi,
+  fetchApiBook,
+  fetchLiveMarket,
+  fetchLiveMarkets,
+  fetchMarketActivity,
+} from "../lib/api";
 import { compact } from "../lib/format";
 import { MarketCard } from "../components/MarketCard";
 import { MarketMark } from "../components/MarketMark";
 import { OrderBook } from "../components/OrderBook";
 import { ProbabilityChart } from "../components/ProbabilityChart";
 import { TradeTicket } from "../components/TradeTicket";
-import type { Book, ChartRange, Market } from "../types";
+import type { Activity, Book, ChartRange, Market } from "../types";
 
-const demoBook = (yes: number): Book => ({
-  yesBids: [
-    { price: yes - 1, amount: 1_240 },
-    { price: yes - 2, amount: 860 },
-    { price: yes - 3, amount: 520 },
-    { price: yes - 4, amount: 310 },
-  ],
-  yesAsks: [
-    { price: yes + 1, amount: 980 },
-    { price: yes + 2, amount: 1_460 },
-    { price: yes + 3, amount: 720 },
-    { price: yes + 4, amount: 420 },
-  ],
-  noBids: [
-    { price: 100 - yes - 1, amount: 1_120 },
-    { price: 100 - yes - 2, amount: 780 },
-    { price: 100 - yes - 3, amount: 460 },
-  ],
-  noAsks: [
-    { price: 100 - yes + 1, amount: 900 },
-    { price: 100 - yes + 2, amount: 1_260 },
-    { price: 100 - yes + 3, amount: 610 },
-  ],
-  lastTrade: { price: yes, amount: 125, outcome: 0 },
-});
+const EMPTY_BOOK: Book = {
+  outcomes: [],
+  yesBids: [],
+  yesAsks: [],
+  noBids: [],
+  noAsks: [],
+};
+
+function shortAddress(value: string | null | undefined): string {
+  return value ? `${value.slice(0, 5)}…${value.slice(-4)}` : "unknown";
+}
+
+function relativeTime(value: string | null): string {
+  if (!value) return "pending";
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86_400)}d`;
+}
 
 export function MarketPage() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
-  const staticMarket = getMarket(id);
   const rawOutcome = Number(params.get("outcome") ?? 0);
-  const initialOutcome = rawOutcome === 1 ? 1 : 0;
-  const [liveMarket, setLiveMarket] = useState<Market | null>(null);
-  const [liveLoading, setLiveLoading] = useState(!staticMarket);
-  const [book, setBook] = useState<Book | null>(null);
+  const initialOutcome = Number.isInteger(rawOutcome) && rawOutcome >= 0 ? rawOutcome : 0;
+  const [market, setMarket] = useState<Market | null>(null);
+  const [book, setBook] = useState<Book>(EMPTY_BOOK);
+  const [activity, setActivity] = useState<Activity[]>([]);
+  const [related, setRelated] = useState<Market[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [selectedOutcome, setSelectedOutcome] = useState(initialOutcome);
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
   const [range, setRange] = useState<ChartRange>("1W");
-  const market = staticMarket ?? liveMarket;
+  const savedKey = `star-market.saved.${id}`;
+
+  const loadMarket = useCallback(async () => {
+    setError(null);
+    const [nextMarket, nextBook, nextActivity] = await Promise.all([
+      fetchLiveMarket(id),
+      fetchApiBook(id).then(apiBookToUi).catch(() => EMPTY_BOOK),
+      fetchMarketActivity(id, 50).catch(() => []),
+    ]);
+    setMarket(nextMarket);
+    setBook(nextBook);
+    setActivity(nextActivity);
+  }, [id]);
 
   useEffect(() => {
-    if (staticMarket) {
-      setLiveMarket(null);
-      setLiveLoading(false);
-      return;
-    }
     let cancelled = false;
-    setLiveLoading(true);
-    fetchLiveMarket(id)
-      .then((loaded) => {
-        if (!cancelled) setLiveMarket(loaded);
-      })
-      .catch(() => {
-        if (!cancelled) setLiveMarket(null);
+    setLoading(true);
+    setMarket(null);
+    loadMarket()
+      .catch((cause) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load this market");
       })
       .finally(() => {
-        if (!cancelled) setLiveLoading(false);
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [id, staticMarket]);
+  }, [loadMarket]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchLiveMarkets(50)
+      .then(({ markets }) => {
+        if (!cancelled && market) {
+          setRelated(markets.filter((item) => item.id !== market.id && item.category === market.category).slice(0, 3));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setRelated([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [market]);
 
   useEffect(() => {
     setSelectedOutcome(initialOutcome);
@@ -95,36 +120,51 @@ export function MarketPage() {
   }, [id, initialOutcome]);
 
   useEffect(() => {
-    if (!market) return;
-    let cancelled = false;
-    setBook(null);
-    fetchApiBook(market.id)
-      .then((api) => {
-        if (!cancelled) setBook(apiBookToUi(api));
-      })
-      .catch(() => {
-        if (!cancelled) setBook(demoBook(market.yes));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [market]);
+    if (market && selectedOutcome >= market.outcomes.length) setSelectedOutcome(0);
+  }, [market, selectedOutcome]);
 
-  const displayBook = book ?? (market ? demoBook(market.yes) : null);
-  const related = useMemo(
-    () => markets.filter((item) => item.id !== market?.id && item.category === market?.category).slice(0, 3),
-    [market],
-  );
+  useEffect(() => {
+    try {
+      setSaved(window.localStorage.getItem(savedKey) === "1");
+    } catch {
+      setSaved(false);
+    }
+  }, [savedKey]);
+
+  const toggleSaved = () => {
+    const next = !saved;
+    setSaved(next);
+    try {
+      if (next) window.localStorage.setItem(savedKey, "1");
+      else window.localStorage.removeItem(savedKey);
+    } catch {
+      // Bookmarking is a convenience; the toggle still works in memory.
+    }
+  };
+
+  const refresh = async () => {
+    await loadMarket();
+  };
+
+  const relatedMemo = useMemo(() => related, [related]);
 
   if (!market) {
     return (
       <div className="not-found">
-        <h1>{liveLoading ? "Loading market…" : "Market not found"}</h1>
-        <p>{liveLoading ? "Reading the live CLOB market and its category." : "This market may have moved or the link is incomplete."}</p>
-        {!liveLoading && <Link to="/" className="button button--dark">Back to markets</Link>}
+        <h1>{loading ? "Loading market…" : "Market not found"}</h1>
+        <p>{loading ? "Reading the live Stellar CLOB market." : error ?? "This market is not indexed on this deployment."}</p>
+        {!loading && <Link to="/" className="button button--dark">Back to markets</Link>}
       </div>
     );
   }
+
+  const closeExact = new Date(market.closesAt).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
   const share = async () => {
     await navigator.clipboard?.writeText(window.location.href);
@@ -171,7 +211,7 @@ export function MarketPage() {
               <div className="market-header__top">
                 <span className="market-category"><MarketMark mark={market.mark} /> {market.eyebrow}</span>
                 <div className="market-header__actions">
-                  <button className="icon-button" onClick={() => setSaved((value) => !value)} aria-label="Save market">
+                  <button className="icon-button" onClick={toggleSaved} aria-label="Save market">
                     <Bookmark size={18} fill={saved ? "currentColor" : "none"} />
                   </button>
                   <button className="icon-button" onClick={share} aria-label="Copy market link">
@@ -184,11 +224,11 @@ export function MarketPage() {
                 {market.live && <span className="live-label"><Radio size={11} /> LIVE</span>}
                 <span><BarChart3 size={14} /> {compact(market.volume)} volume</span>
                 <span><Users size={14} /> {market.traders.toLocaleString()} traders</span>
-                <span><Clock3 size={14} /> Closes {market.closeLabel}</span>
+                <span><Clock3 size={14} /> Closes {closeExact}</span>
               </div>
             </header>
 
-            <section className="event-scoreboard">
+            <section className={`event-scoreboard${market.outcomeCount > 2 ? " event-scoreboard--multi" : ""}`}>
               {market.outcomes.map((outcome, index) => (
                 <button
                   key={outcome.label}
@@ -200,8 +240,8 @@ export function MarketPage() {
                     window.history.replaceState({}, "", url);
                   }}
                 >
-                  <span className="team-badge" style={{ background: index === 0 ? market.mark.tone : "#111827" }}>
-                    {outcome.code ?? (index === 0 ? "YES" : "NO")}
+                  <span className="team-badge" style={{ background: index === 0 ? market.mark.tone : index === 1 ? "#111827" : "#475569" }}>
+                    {outcome.code ?? (index === 0 ? "YES" : index === 1 ? "NO" : `#${index + 1}`)}
                   </span>
                   <span className="team-name">{outcome.label}</span>
                   <strong>{outcome.price}%</strong>
@@ -210,7 +250,7 @@ export function MarketPage() {
               <div className="scoreboard-center">
                 <span className="eyebrow">MARKET PRICE</span>
                 <strong>{market.yes}%</strong>
-                <span>YES · {market.closeLabel}</span>
+                <span>YES · closes {closeExact}</span>
               </div>
             </section>
 
@@ -234,7 +274,7 @@ export function MarketPage() {
               </div>
               <ProbabilityChart market={market} range={range} />
               <div className="chart-card__foot">
-                <span><Info size={13} /> Prices are indicative and update as the book changes.</span>
+                <span><Info size={13} /> Prices update after each matched on-chain trade.</span>
                 <span className="chart-source"><span className="source-dot" /> Stellar CLOB</span>
               </div>
             </section>
@@ -245,7 +285,7 @@ export function MarketPage() {
                   <div className="section-kicker">TRADE</div>
                   <h2>Market lines</h2>
                 </div>
-                <span className="muted-label">Binary outcome · USDC</span>
+                <span className="muted-label">{market.outcomeCount} outcomes · USDC</span>
               </div>
               <div className="line-card">
                 <div className="line-card__label">
@@ -253,10 +293,10 @@ export function MarketPage() {
                   <span>{compact(market.volume)} volume</span>
                 </div>
                 <div className="line-card__prices">
-                  {market.outcomes.map((outcome) => (
+                  {market.outcomes.map((outcome, index) => (
                     <Link
-                      key={outcome.label}
-                      to={`/market/${market.id}?outcome=${outcome.tone === "yes" ? 0 : 1}`}
+                      key={`${outcome.label}-${index}`}
+                      to={`/market/${market.id}?outcome=${index}`}
                       className={`line-price line-price--${outcome.tone}`}
                     >
                       <span>{outcome.label}</span>
@@ -300,23 +340,27 @@ export function MarketPage() {
                   <div className="section-kicker">ACTIVITY</div>
                   <h2>Recent trades</h2>
                 </div>
-                <span className="live-index"><i /> streaming</span>
+                <span className="live-index"><i /> {activity.length} on-chain</span>
               </div>
-              <div className="detail-tape">
-                <div className="detail-tape__head"><span>Trader</span><span>Side</span><span>Price</span><span>Size</span><span>Time</span></div>
-                {activity.map((row) => (
-                  <div className="detail-tape__row" key={row.id}>
-                    <span className="tape-user"><span className="trader-dot" /> {row.trader}</span>
-                    <span className={row.side === "YES" ? "pill pill--yes" : "pill pill--no"}>{row.side}</span>
-                    <span>{row.price}¢</span>
-                    <span>${row.amount.toLocaleString()}</span>
-                    <span className="tape-time">{row.at} ago</span>
-                  </div>
-                ))}
-              </div>
+              {activity.length > 0 ? (
+                <div className="detail-tape">
+                  <div className="detail-tape__head"><span>Trader</span><span>Side</span><span>Price</span><span>Size</span><span>Time</span></div>
+                  {activity.map((row) => (
+                    <div className="detail-tape__row" key={row.id}>
+                      <span className="tape-user"><span className="trader-dot" /> {shortAddress(row.buyer)}</span>
+                      <span className={row.side === "YES" ? "pill pill--yes" : row.side === "NO" ? "pill pill--no" : "pill pill--neutral"}>{row.side}</span>
+                      <span>{row.price.toFixed(0)}¢</span>
+                      <span>{row.amount.toFixed(2)} shares</span>
+                      <span className="tape-time">{row.at ? `${relativeTime(row.at)} ago` : "pending"}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="empty-inline"><AlertCircle size={14} /> No matched trades yet. Place a limit order or mint a complete set to open the book.</p>
+              )}
             </section>
 
-            {related.length > 0 && (
+            {relatedMemo.length > 0 && (
               <section className="related-markets">
                 <div className="section-heading section-heading--small">
                   <div>
@@ -325,21 +369,27 @@ export function MarketPage() {
                   </div>
                 </div>
                 <div className="related-grid">
-                  {related.map((item) => <MarketCard key={item.id} market={item} />)}
+                  {relatedMemo.map((item) => <MarketCard key={item.id} market={item} />)}
                 </div>
               </section>
             )}
           </main>
 
           <div className="market-trade-column">
-            <TradeTicket key={`${market.id}-${selectedOutcome}`} market={market} initialOutcome={selectedOutcome} />
-            {displayBook && <OrderBook book={displayBook} />}
+            <TradeTicket
+              key={`${market.id}-${selectedOutcome}`}
+              market={market}
+              initialOutcome={selectedOutcome}
+              book={book}
+              onExecuted={refresh}
+            />
+            <OrderBook book={book} outcomes={market.outcomes.map((outcome) => outcome.label)} />
             <div className="settlement-card">
               <div className="settlement-card__icon"><ShieldCheck size={19} /></div>
               <div>
                 <strong>Settled on Stellar</strong>
                 <p>USDC stays on Stellar. Results are relayed via Axelar GMP.</p>
-                <a href="https://stellar.org" target="_blank" rel="noreferrer">How settlement works <ArrowUpRight size={12} /></a>
+                <a href="https://github.com/uuzor/star-market/blob/main/docs/relay.md" target="_blank" rel="noreferrer">How settlement works <ArrowUpRight size={12} /></a>
               </div>
             </div>
           </div>
@@ -347,14 +397,18 @@ export function MarketPage() {
       </div>
 
       <div className="mobile-trade-bar">
-        <div>
-          <span>Yes</span>
-          <strong>{market.yes}¢</strong>
-        </div>
-        <div>
-          <span>No</span>
-          <strong>{market.no}¢</strong>
-        </div>
+        {market.outcomes.slice(0, 2).map((outcome) => (
+          <div key={outcome.label}>
+            <span>{outcome.label}</span>
+            <strong>{outcome.price}¢</strong>
+          </div>
+        ))}
+        {market.outcomeCount > 2 && (
+          <div>
+            <span>+{market.outcomeCount - 2}</span>
+            <strong>more</strong>
+          </div>
+        )}
         <a href="#trade" className="button button--dark">Trade</a>
       </div>
     </div>

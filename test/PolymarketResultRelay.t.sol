@@ -50,6 +50,20 @@ contract PolymarketResultRelayTest is Test {
         relay.registerMarket(id, PolymarketResultRelay.PositionSystem.CTF, 2);
     }
 
+    function _registerResolvedN(bytes32 id, uint256[] memory numerators) internal {
+        ctf.setCondition(id, numerators.length);
+        ctf.setPayouts(id, numerators);
+        vm.prank(curator);
+        relay.registerMarket(id, PolymarketResultRelay.PositionSystem.CTF, uint8(numerators.length));
+    }
+
+    function _payouts(uint256 a, uint256 b, uint256 c) internal pure returns (uint256[] memory p) {
+        p = new uint256[](3);
+        p[0] = a;
+        p[1] = b;
+        p[2] = c;
+    }
+
     // ------------------------------------------------------------------
     // Registration
     // ------------------------------------------------------------------
@@ -93,11 +107,24 @@ contract PolymarketResultRelayTest is Test {
         bare.registerMarket(V2_MARKET, PolymarketResultRelay.PositionSystem.PositionManagerV2, 2);
     }
 
-    function test_Register_RejectsNonBinary() public {
+    function test_Register_AcceptsMultiOutcome() public {
         ctf.setCondition(MARKET, 3);
         vm.prank(curator);
-        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.UnsupportedArity.selector, uint8(3)));
         relay.registerMarket(MARKET, PolymarketResultRelay.PositionSystem.CTF, 3);
+        (,, bool registered) = relay.markets(MARKET);
+        assertTrue(registered);
+    }
+
+    function test_Register_RejectsUnsupportedArity() public {
+        ctf.setCondition(MARKET, 1);
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.UnsupportedArity.selector, uint8(1)));
+        relay.registerMarket(MARKET, PolymarketResultRelay.PositionSystem.CTF, 1);
+
+        ctf.setCondition(MARKET, 33);
+        vm.prank(curator);
+        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.UnsupportedArity.selector, uint8(33)));
+        relay.registerMarket(MARKET, PolymarketResultRelay.PositionSystem.CTF, 33);
     }
 
     function test_Register_RejectsUnknownCondition() public {
@@ -177,7 +204,7 @@ contract PolymarketResultRelayTest is Test {
         _registerResolved(MARKET, 1, 0);
         relay.relayResult{value: RELAY_GAS}(MARKET);
 
-        bytes memory expected = abi.encodePacked(uint8(1), MARKET, uint8(2), uint8(0), uint64(NOW));
+        bytes memory expected = abi.encodePacked(uint8(2), MARKET, uint8(2), uint8(0), uint64(NOW));
         assertEq(gateway.lastPayload(), expected);
         assertEq(gateway.lastPayload().length, 43);
     }
@@ -238,7 +265,7 @@ contract PolymarketResultRelayTest is Test {
 
     function test_Relay_EmitsEvent() public {
         _registerResolved(MARKET, 1, 0);
-        bytes memory expectedPayload = abi.encodePacked(uint8(1), MARKET, uint8(2), uint8(0), uint64(NOW));
+        bytes memory expectedPayload = abi.encodePacked(uint8(2), MARKET, uint8(2), uint8(0), uint64(NOW));
 
         vm.expectEmit(true, true, true, true);
         emit ResultRelayed(MARKET, 0, expectedPayload, address(this));
@@ -329,9 +356,34 @@ contract PolymarketResultRelayTest is Test {
         // Must equal the hand-built byte vector decoded by the Rust test
         // `test_decode_matches_solidity_golden_vector`.
         bytes32 mid = bytes32(0x1111111111111111111111111111111111111111111111111111111111111111);
-        bytes memory expected = hex"01" hex"1111111111111111111111111111111111111111111111111111111111111111" hex"02"
+        bytes memory expected = hex"02" hex"1111111111111111111111111111111111111111111111111111111111111111" hex"02"
             hex"01" hex"00000000000003e8";
         assertEq(ResultPayload.encode(mid, 1, 1000), expected);
+    }
+
+    // ------------------------------------------------------------------
+    // Multi-outcome CTF
+    // ------------------------------------------------------------------
+
+    function test_Relay_MultiOutcomeWinner() public {
+        _registerResolvedN(MARKET, _payouts(0, 0, 1));
+        uint8 outcome = relay.relayResult{value: RELAY_GAS}(MARKET);
+        assertEq(outcome, 2);
+        assertEq(relay.relayedOutcome(MARKET), 2);
+        bytes memory expected = abi.encodePacked(uint8(2), MARKET, uint8(3), uint8(2), uint64(NOW));
+        assertEq(gateway.lastPayload(), expected);
+    }
+
+    function test_Relay_MultiOutcomeVoid() public {
+        _registerResolvedN(MARKET, _payouts(1, 1, 1));
+        uint8 outcome = relay.relayResult{value: RELAY_GAS}(MARKET);
+        assertEq(outcome, ResultPayload.VOID);
+    }
+
+    function test_Relay_MultiOutcomeAmbiguous() public {
+        _registerResolvedN(MARKET, _payouts(1, 2, 0));
+        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.AmbiguousMultiPayout.selector, 3, 3));
+        relay.relayResult{value: RELAY_GAS}(MARKET);
     }
 
     // ------------------------------------------------------------------

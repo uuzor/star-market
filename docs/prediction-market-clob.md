@@ -4,16 +4,18 @@ Status: main-market foundation implemented in
 `stellar/contracts/prediction-market`. No creator fees, no designated market
 maker, no AMM, and an optional off-chain matcher.
 
-Live testnet deployment (2026-12-25): current CLOB
-`CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM` (refund and
-close-time guard ABI). The earlier
-`CAP4ICBWMWIYRCB2QQDDEA4BMM7EJRQKBKOIN66DHLCSR3XXQW2XIU72` deployment is
-historical. See the root README for deployment, market creation, split hashes,
-and the earlier full matching/redeem run.
+Live testnet deployment (2026-12-26): current CLOB
+`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR`, collateralized in
+Circle's official testnet USDC SAC
+`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`. The previous CLOB
+`CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4`, the v4 CLOB
+`CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`, and custom test
+USDC are historical. See the root README for deployment and the full
+matching/redeem runs.
 
 ## Model
 
-- Binary market: YES and NO shares.
+- Direct CTF market: 2–32 outcomes, one share per outcome.
 - 1 winning share redeems for 1 USDC from the market collateral; a losing share
   redeems for 0. Void redeems for 0.5 per share.
 - 1 USDC can be split into 1 YES + 1 NO, and merged back.
@@ -32,22 +34,26 @@ and the earlier full matching/redeem run.
 | Refundable | `now >= refund_after`, not resolved | cancel orders, claim 50% refunds |
 | Resolved | resolver set 0/1/void | cancel orders, redeem |
 
-- `create_market(market_id, close_at, refund_after)` is owner-only.
+- `create_market(market_id, outcome_count, close_at, end_time, refund_after,
+  metadata_hash, metadata_uri)` is owner-only.
   - `close_at` must be at least 24 hours and at most 365 days after creation.
-  - `refund_after` must be at least 7 days after `close_at`.
-- `resolve(market_id, outcome)` is resolver-only and only between `close_at`
-  and `refund_after`.
+  - `end_time` must be at least 72 hours after creation and at least 24 hours
+    after `close_at`.
+  - `refund_after` must be at least 7 days after `end_time`.
+- `resolve(market_id, outcome)` is resolver-only, after `close_at` and
+  `end_time`, and before `refund_after`.
 - `execute(source_chain, message_id, source_address, payload)` is the Axelar
   entry point: the gateway must have approved the message, `(source_chain,
   source_address)` must match `set_trusted_relay`, and the 43-byte payload must
-  be version 1, binary, and before `refund_after`. It then applies the outcome.
+  be version 2 with an `outcome_count` matching the market, and arrive before
+  `refund_after`. It then applies the outcome.
 - `redeem(owner, market_id)` burns the caller's balances and pays:
   - YES wins: YES balance × 1 USDC.
   - NO wins: NO balance × 1 USDC.
-  - Void: `(YES + NO) / 2`.
+  - Void: an equal share of collateral per outcome share.
 - `refund(owner, market_id)` is available from `refund_after` while unresolved.
-  It burns every free YES/NO share and pays `(YES + NO) / 2`, i.e. 50% per
-  share and 1 USDC per complete set. Active orders must be cancelled first;
+  It burns every free outcome share and pays an equal share of collateral per
+  share, i.e. 1 USDC per complete set. Active orders must be cancelled first;
   buy escrow and sell escrow are returned by `cancel_order`.
 - A global pause blocks split/place/match/transfer. Merge, cancel, resolve,
   redeem and refund stay available.
@@ -106,8 +112,8 @@ the owner cancels and then redeems.
   `OrderPlaced`/`OrderCancelled`/`TradeMatched` events.
 - The optional matcher is in `indexer/pm_indexer/matcher.py`; it calls the
   permissionless functions and holds no user funds.
-- Binary only; the keeper accepts CTF/V1 only and rejects V2/PositionManager
-  markets and neg-risk/multi-outcome markets.
+- Direct CTF with 2–32 outcomes. The keeper accepts V1/CTF and rejects
+  V2/PositionManager markets and neg-risk markets.
 - Global pause only; no per-market pause.
 - Markets are owner-created; no curator role or creation fee yet.
 
@@ -125,20 +131,19 @@ After deploy:
 
 ## Tests
 
-`cd stellar && cargo test -p prediction-market` — 29 tests covering split/merge,
+`cd stellar && cargo test -p prediction-market` — 38 tests covering split/merge,
 order escrow/cancel, same-outcome match, complete-set mint/merge, partial fills,
 close/trading halt, pause, resolve, redeem, void, transfer, failure paths, the
-close/refund windows, refund accounting, and the Axelar execute path (approved
-message, trusted relay, bad payload, early result).
+close/end/refund windows, N-outcome accounting, and the Axelar execute path
+(approved message, trusted relay, bad payload, early result).
 
 Wasm: `target/wasm32v1-none/release/prediction_market.wasm` (~92K).
 
 ## Next
 
-1. Trusted-relay timelock and two-step owner rotation (mirror the legacy contract).
-2. UI/Telegram client for creator pools; the CLOB still has no creator-pool
-   surface.
+1. Trusted-relay timelock and two-step owner rotation.
+2. Gamma metadata snapshot enrichment in the indexer (the hash/URI anchor is
+   already stored).
 3. SEP-41 wrapper if outcome tokens must be listed elsewhere; this needs a
    custody/authorization design before implementation.
 4. Fees/maker rewards only after the market is validated.
-5. Neg-risk/multi-outcome markets, which need a separate contract model.

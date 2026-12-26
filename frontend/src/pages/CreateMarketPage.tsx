@@ -169,13 +169,13 @@ export function CreateMarketPage() {
           <span className="eyebrow"><Sparkles size={13} /> CURATOR REQUEST</span>
           <h1>Turn a Polymarket link into a <em>Stellar market.</em></h1>
           <p>
-            Paste a Polymarket market or event link. We read its real condition, check the binary
-            V1 rules, and queue it for the curator that creates the Stellar CLOB and registers the
+            Paste a Polymarket market or event link. We read its real condition, check the direct
+            CTF rules, and queue it for the curator that creates the Stellar CLOB and registers the
             Axelar result route.
           </p>
           <div className="create-proof">
-            <span><ShieldCheck size={14} /> Binary V1 only</span>
-            <span><Clock3 size={14} /> 24h close lead</span>
+            <span><ShieldCheck size={14} /> Direct CTF · 2–32 outcomes</span>
+            <span><Clock3 size={14} /> 24h minimum close</span>
             <span><Radio size={14} /> Axelar settlement</span>
           </div>
         </div>
@@ -229,7 +229,7 @@ export function CreateMarketPage() {
             <div>
               <span className="eyebrow">SOURCE MARKET</span>
               <h2>Find the Polymarket market.</h2>
-              <p>Use a <code>/market/…</code> link for one condition, or an <code>/event/…</code> link to choose from its binary markets.</p>
+              <p>Use a <code>/market/…</code> link for one condition, or an <code>/event/…</code> link to choose from its markets.</p>
             </div>
           </div>
 
@@ -250,12 +250,6 @@ export function CreateMarketPage() {
               <button className="button button--dark" type="submit" disabled={previewing || !reference.trim()}>
                 {previewing ? <Loader2 size={15} className="spin" /> : <ArrowRight size={15} />}
                 {previewing ? "Reading" : "Preview"}
-              </button>
-            </div>
-            <div className="create-examples">
-              <span>Try a live example</span>
-              <button type="button" onClick={() => setReference("0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3")}>
-                0x010959…007b3
               </button>
             </div>
           </form>
@@ -289,7 +283,7 @@ export function CreateMarketPage() {
           <div className="create-review__top">
             <span className="eyebrow">02 · REVIEW</span>
             <span className={`create-review__badge ${selected?.eligible ? "is-good" : ""}`}>
-              {selected?.eligible ? "READY" : "SELECT A MARKET"}
+              {selected ? (selected.eligible ? "READY" : "BLOCKED") : "SELECT A MARKET"}
             </span>
           </div>
           {selected ? (
@@ -309,7 +303,7 @@ export function CreateMarketPage() {
               </div>
               <div className={`review-rule ${selected.eligible ? "is-good" : "is-bad"}`}>
                 {selected.eligible ? <Check size={14} /> : <CircleAlert size={14} />}
-                {selected.eligible ? "Passes binary V1, close-lead, and refund checks" : selected.reason}
+                {selected.eligible ? "Passes direct CTF, close-window, and refund checks" : selected.reason}
               </div>
               <div className="review-source">
                 <span>Condition</span>

@@ -49,13 +49,19 @@ class Market(Base):
     __tablename__ = "markets"
 
     market_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    outcome_count: Mapped[int] = mapped_column(Integer, default=2)
     close_at: Mapped[int] = mapped_column(BigInteger)
+    end_time: Mapped[int] = mapped_column(BigInteger, default=0)
     refund_after: Mapped[int] = mapped_column(BigInteger, default=0)
     resolved: Mapped[bool] = mapped_column(Boolean, default=False)
     winning_outcome: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    supplies: Mapped[list] = mapped_column(JSON, default=list)
+    # Kept as denormalized outcome 0/1 values for older clients.
     yes_supply: Mapped[int] = mapped_column(BigInteger, default=0)
     no_supply: Mapped[int] = mapped_column(BigInteger, default=0)
     collateral: Mapped[int] = mapped_column(BigInteger, default=0)
+    metadata_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metadata_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     updated_event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -106,8 +112,10 @@ class CompleteSet(Base):
     id: Mapped[str] = mapped_column(String(128), primary_key=True)
     kind: Mapped[str] = mapped_column(String(8), index=True)
     market_id: Mapped[str] = mapped_column(String(64), index=True)
-    yes_order_id: Mapped[int] = mapped_column(BigInteger)
-    no_order_id: Mapped[int] = mapped_column(BigInteger)
+    order_ids: Mapped[list] = mapped_column(JSON, default=list)
+    # Legacy binary columns; new rows keep them for binary markets.
+    yes_order_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    no_order_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     amount: Mapped[int] = mapped_column(BigInteger)
     tx_hash: Mapped[str] = mapped_column(String(64))
     ledger: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
@@ -123,6 +131,31 @@ class Position(Base):
     outcome: Mapped[int] = mapped_column(Integer, primary_key=True)
     balance: Mapped[int] = mapped_column(BigInteger, default=0)
     updated_event_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class MarketMetadata(Base):
+    __tablename__ = "market_metadata"
+
+    market_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    condition_id: Mapped[str] = mapped_column(String(66), default="")
+    metadata_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metadata_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
+    title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    slug: Mapped[str | None] = mapped_column(Text, nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    category: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    outcomes: Mapped[list] = mapped_column(JSON, default=list)
+    image_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    icon_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolution_source: Mapped[str | None] = mapped_column(Text, nullable=True)
+    end_time: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    raw: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class SyncState(Base):

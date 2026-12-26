@@ -4,7 +4,7 @@ import { Logo } from "./Logo";
 
 export function Footer() {
   return (
-    <footer className="site-footer" id="how-it-works">
+    <footer className="site-footer">
       <div className="footer-top">
         <div className="footer-brand">
           <Logo />
@@ -15,7 +15,6 @@ export function Footer() {
           <div>
             <strong>Product</strong>
             <Link to="/">Markets</Link>
-            <Link to="/pools">Group pools</Link>
             <Link to="/create">List a market</Link>
             <a href="/#how-it-works">How it works</a>
           </div>
@@ -33,10 +32,11 @@ export function Footer() {
           </div>
         </div>
       </div>
+      <div className="footer-wordmark" aria-hidden="true">star<span>market</span></div>
       <div className="footer-bottom">
         <span>© 2026 Star Market</span>
-        <span>Binary markets. Testnet USDC. No leverage, no liquidations.</span>
-        <span>Built for the open web</span>
+        <span>Direct CTF markets. Official Stellar USDC. No leverage, no liquidations.</span>
+        <span>Design cues by <a href="https://github.com/madewithcue/cuedesign" target="_blank" rel="noreferrer">Cue</a></span>
       </div>
     </footer>
   );

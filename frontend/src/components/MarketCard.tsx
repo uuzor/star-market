@@ -38,17 +38,17 @@ export function MarketCard({ market, variant = "default" }: MarketCardProps) {
         <Sparkline data={market.sparkline} color={accent} fill height={48} width={160} />
         <div className="market-card__probability">
           <strong>{market.yes}%</strong>
-          <span style={{ color: accent }}>
-            {market.change >= 0 ? "↑" : "↓"} {Math.abs(market.change).toFixed(1)}%
+          <span style={{ color: accent }} title={market.tradeCount ? undefined : "No on-chain trades yet"}>
+            {market.tradeCount ? `${market.change > 0 ? "↑" : market.change < 0 ? "↓" : "→"} ${Math.abs(market.change).toFixed(1)}%` : "—"}
           </span>
         </div>
       </div>
 
       <div className="market-card__outcomes">
-        {market.outcomes.map((outcome) => (
+        {market.outcomes.map((outcome, index) => (
           <Link
-            key={outcome.label}
-            to={`/market/${market.id}?outcome=${outcome.tone === "yes" ? 0 : 1}`}
+            key={`${outcome.label}-${index}`}
+            to={`/market/${market.id}?outcome=${index}`}
             className={`outcome-button outcome-button--${outcome.tone}`}
           >
             <span>{outcome.label}</span>

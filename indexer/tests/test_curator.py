@@ -20,7 +20,7 @@ from pm_indexer.db import session_factory
 
 CID = "0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3"
 CID2 = "0x526ed6f36760e92d19dcb2104fe520f901bf9399b9b0726e7fe57430090e30ef"
-END = "2026-12-28T15:00:00Z"
+END = "2027-01-05T15:00:00Z"
 NOW = int(datetime(2026, 12, 26, 6, 0, tzinfo=timezone.utc).timestamp())
 
 
@@ -90,7 +90,7 @@ def test_preview_condition_and_reject_v2() -> None:
     assert len(preview["candidates"]) == 1
     candidate = preview["candidates"][0]
     assert candidate["eligible"] is True
-    assert candidate["close_at"] == int(datetime(2026, 12, 28, 14, 0, tzinfo=timezone.utc).timestamp())
+    assert candidate["close_at"] == int(datetime(2027, 1, 4, 15, 0, tzinfo=timezone.utc).timestamp())
     assert candidate["outcomes"] == [{"label": "Yes", "price": 40}, {"label": "No", "price": 60}]
 
     blocked = _service()
@@ -205,4 +205,4 @@ def test_preview_blocks_condition_missing_from_ctf() -> None:
     preview = service.preview(CID, now=NOW)
     candidate = preview["candidates"][0]
     assert candidate["eligible"] is False
-    assert "binary CTF" in (candidate["reason"] or "")
+    assert "2..32" in (candidate["reason"] or "")

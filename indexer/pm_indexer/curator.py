@@ -27,10 +27,10 @@ class ConditionRegistry(Protocol):
 
 
 class PolygonConditionRegistry:
-    """Reads the binary CTF arity directly from Polygon.
+    """Reads the direct CTF arity directly from Polygon.
 
     Gamma's version metadata is only a hint. A condition must exist in the CTF
-    contract with exactly two outcome slots before the relay can register it.
+    contract with 2..32 outcome slots before the relay can register it.
     """
 
     CTF_ABI = [
@@ -159,8 +159,8 @@ class CurationService:
             slots = self.ctf.outcome_slot_count(condition_id)
         except Exception as exc:
             return f"Could not verify the CTF condition on Polygon: {exc}"
-        if slots != 2:
-            return "Condition is not a binary CTF market on Polygon"
+        if slots < 2 or slots > 32:
+            return "Condition must be a direct CTF market with 2..32 outcomes"
         return None
 
     def _get(self, path: str, params: dict[str, Any]) -> Any:
@@ -196,7 +196,7 @@ class CurationService:
             raise CuratorError("Gamma does not know that event URL")
         markets = events[0].get("markets", [])
         if not isinstance(markets, list) or not markets:
-            raise CuratorError("That event has no tradable binary markets")
+            raise CuratorError("That event has no tradable direct CTF markets")
         return [row for row in markets if isinstance(row, dict)]
 
     def _candidate(self, row: dict[str, Any], now: int) -> CuratorCandidate | None:
@@ -204,7 +204,9 @@ class CurationService:
             market = PolymarketMarket.from_gamma(row)
         except (KeyError, TypeError, ValueError):
             return None
-        close_at = int(market.end_date.timestamp()) - self.close_buffer
+        end_time = int(market.end_date.timestamp())
+        close_margin = max(self.close_buffer, 24 * 60 * 60)
+        close_at = end_time - close_margin
         outcomes = _json_list(row.get("outcomes"))
         prices = _json_list(row.get("outcomePrices"))
         parsed_outcomes = tuple(
@@ -219,8 +221,8 @@ class CurationService:
             for index, label in enumerate(outcomes)
         )
         reasons: list[str] = []
-        if len(market.outcomes) != 2:
-            reasons.append("Only binary markets are supported")
+        if len(market.outcomes) < 2 or len(market.outcomes) > 32:
+            reasons.append("Direct CTF markets must have 2..32 outcomes")
         if market.version.startswith("v2"):
             reasons.append("Polymarket V2/PositionManager markets are not supported")
         if market.version == "unknown" and int(market.condition_id[-2:], 16) == 0:
@@ -240,7 +242,7 @@ class CurationService:
             outcomes=parsed_outcomes,
             end_date=market.end_date.isoformat(),
             close_at=close_at,
-            refund_after=close_at + self.refund_grace,
+            refund_after=end_time + self.refund_grace,
             eligible=not reasons,
             reason="; ".join(reasons) or None,
             source_url=(
@@ -272,7 +274,7 @@ class CurationService:
                     candidate = replace(candidate, eligible=False, reason=reason)
             candidates.append(candidate)
         if not candidates:
-            raise CuratorError("No binary market found at that reference")
+            raise CuratorError("No supported CTF market found at that reference")
         candidates.sort(key=lambda item: (not item.eligible, item.question))
         return candidates
 

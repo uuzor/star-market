@@ -1,11 +1,25 @@
-import type { Book, Market, MarketCategory } from "../types";
+import type {
+  Activity,
+  Book,
+  Market,
+  MarketCategory,
+  MarketMetadata,
+  OpenOrder,
+  Position,
+} from "../types";
 
 const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") || "/api";
 const GAMMA_BASE = (import.meta.env.VITE_GAMMA_API_URL as string | undefined)?.replace(/\/$/, "") || "https://gamma-api.polymarket.com";
 
 export interface ApiMarket {
   market_id: string;
+  outcome_count: number;
   close_at: number;
+  end_time: number;
+  supplies: number[];
+  metadata?: MarketMetadata | null;
+  metadata_hash?: string | null;
+  metadata_uri?: string | null;
   refund_after: number;
   resolved: boolean;
   winning_outcome: number | null;
@@ -13,12 +27,90 @@ export interface ApiMarket {
   no_supply: number;
   collateral: number;
   status?: string;
+  volume?: number;
+  trade_count?: number;
+  traders?: number;
+  last_price?: number | null;
+  last_outcome?: number | null;
+  history?: { t: number; yes: number }[];
+  outcomes?: {
+    index: number;
+    price: number | null;
+    volume: number;
+    best_bid: number | null;
+    best_ask: number | null;
+    holders: number;
+  }[];
+  outcome_history?: { t: number; outcome: number; price: number }[];
+  liquidity?: number;
+  volume_24h?: number;
+  holders?: number;
+}
+
+export interface ApiSettlement {
+  market_id: string | null;
+  condition_id: string;
+  question: string | null;
+  status: string;
+  stage: string;
+  created_at: string | null;
+  close_at: number | null;
+  refund_after: number | null;
+  winning_outcome: number | null;
+  creation_tx: string | null;
+  creation_ledger: number | null;
+  relay_tx: string | null;
+  delivery_tx: string | null;
+  resolve_tx: string | null;
+  settled_via: "axelar" | "resolver" | null;
+  error: string | null;
+}
+
+export interface ApiOrder {
+  order_id: number;
+  market_id: string;
+  owner: string;
+  outcome: number;
+  side: number;
+  price: number;
+  original_amount: number;
+  remaining: number;
+  status: string;
+  at: string | null;
+}
+
+export interface ApiTrade {
+  id: string;
+  market_id: string;
+  outcome: number;
+  price: number;
+  amount: number;
+  buyer: string | null;
+  seller: string | null;
+  tx_hash: string;
+  ledger: number | null;
+  event_id: number;
+  at: string | null;
+}
+
+export interface ApiPosition {
+  market_id: string;
+  owner: string;
+  outcomes?: Record<string, number>;
+  yes: number;
+  no: number;
+  share_scale: number;
 }
 
 export interface ApiBookResponse {
   market: ApiMarket;
   status: string;
   price_scale: number;
+  outcomes?: {
+    outcome: number;
+    bids: { price: number; amount: number }[];
+    asks: { price: number; amount: number }[];
+  }[];
   yes: { bids: { price: number; amount: number }[]; asks: { price: number; amount: number }[] };
   no: { bids: { price: number; amount: number }[]; asks: { price: number; amount: number }[] };
   last_trade: { price: number; amount: number; outcome: number } | null;
@@ -54,6 +146,17 @@ function withTimeout(ms: number): AbortSignal {
   return controller.signal;
 }
 
+function safeMarketId(marketId: string): string {
+  const clean = marketId.replace(/^0x/, "").toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(clean)) throw new Error("Invalid market id");
+  return clean;
+}
+
+function safeOwner(owner: string): string {
+  if (!/^[GC][A-Z2-7]{55}$/.test(owner)) throw new Error("Invalid Stellar address");
+  return owner;
+}
+
 async function getJson<T>(path: string, timeout = 1800): Promise<T> {
   const res = await fetch(`${BASE}${path}`, { signal: withTimeout(timeout) });
   if (!res.ok) throw new Error(`${path} returned ${res.status}`);
@@ -72,27 +175,55 @@ export async function fetchApiMarkets(): Promise<ApiMarket[]> {
 }
 
 export async function fetchApiMarket(marketId: string): Promise<ApiMarket> {
-  return getJson<ApiMarket>(`/markets/${marketId}`);
+  return getJson<ApiMarket>(`/markets/${safeMarketId(marketId)}`);
+}
+
+export async function fetchSettlements(limit = 100, offset = 0): Promise<ApiSettlement[]> {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  const data = await getJson<{ settlements: ApiSettlement[] }>(
+    `/settlements?${params.toString()}`,
+    5_000,
+  );
+  return data.settlements;
 }
 
 export async function fetchApiBook(marketId: string): Promise<ApiBookResponse> {
-  return getJson<ApiBookResponse>(`/markets/${marketId}/book`);
+  return getJson<ApiBookResponse>(`/markets/${safeMarketId(marketId)}/book`);
+}
+
+export const STROOPS_PER_USDC = 10_000_000;
+export const RAW_PRICE_PER_CENT = 100_000;
+
+export function apiPriceToCents(raw: number): number {
+  return raw / RAW_PRICE_PER_CENT;
+}
+
+export function apiSharesToUi(raw: number): number {
+  return raw / STROOPS_PER_USDC;
 }
 
 export function apiBookToUi(api: ApiBookResponse): Book {
-  const scale = api.price_scale || 10_000_000;
+  const scale = api.price_scale || STROOPS_PER_USDC;
   const level = (row: { price: number; amount: number }) => ({
-    price: row.price / 10_000,
+    price: row.price / RAW_PRICE_PER_CENT,
     amount: row.amount / scale,
   });
   return {
+    outcomes: (api.outcomes ?? []).map((row) => ({
+      outcome: row.outcome,
+      bids: row.bids.map(level),
+      asks: row.asks.map(level),
+    })),
     yesBids: api.yes.bids.map(level),
     yesAsks: api.yes.asks.map(level),
     noBids: api.no.bids.map(level),
     noAsks: api.no.asks.map(level),
     lastTrade: api.last_trade
       ? {
-          price: api.last_trade.price / 10_000,
+          price: api.last_trade.price / RAW_PRICE_PER_CENT,
           amount: api.last_trade.amount / scale,
           outcome: api.last_trade.outcome,
         }
@@ -181,7 +312,7 @@ function markFor(title: string, category: MarketCategory): Market["mark"] {
   };
 }
 
-async function fetchGammaMarket(marketId: string): Promise<Market | null> {
+export async function fetchGammaMarket(marketId: string): Promise<Market | null> {
   const cached = liveMetaCache.get(marketId);
   if (cached && Date.now() - cached.at < LIVE_META_TTL) return cached.market;
 
@@ -194,7 +325,7 @@ async function fetchGammaMarket(marketId: string): Promise<Market | null> {
 
   const outcomes = parseJsonArray(row.outcomes);
   const prices = parseJsonArray(row.outcomePrices).map(Number);
-  if (outcomes.length !== 2 || prices.length !== 2) return null;
+  if (outcomes.length < 2 || outcomes.length > 32 || prices.length !== outcomes.length) return null;
 
   const tags = (row.tags ?? []).flatMap((tag) => [tag.label, tag.slug]).filter((tag): tag is string => Boolean(tag));
   const category = categoryFor(tags);
@@ -219,13 +350,16 @@ async function fetchGammaMarket(marketId: string): Promise<Market | null> {
     change: 0,
     yes,
     no: 100 - yes,
-    sparkline: [yes, yes, yes, yes, yes, yes, yes, yes, yes, yes, yes],
+    sparkline: [],
+    priceHistory: [],
     outcomes: outcomes.map((label, index) => ({
       label,
       price: Math.max(1, Math.min(99, Math.round(prices[index] * 100))),
-      tone: index === 0 ? "yes" : "no",
+      tone: index === 0 ? "yes" : index === 1 ? "no" : "neutral",
     })),
-    description: row.description || "Live on-chain market indexed from the Stellar CLOB.",
+    outcomeCount: outcomes.length,
+    supplies: [],
+    description: row.description || "No description was published for this market.",
     resolution: "Resolves through Polymarket's official result and is relayed to Stellar via Axelar.",
     live: true,
     tags,
@@ -236,60 +370,162 @@ async function fetchGammaMarket(marketId: string): Promise<Market | null> {
   return market;
 }
 
-function fallbackMarket(api: ApiMarket): Market {
-  const total = api.yes_supply + api.no_supply;
-  const yes = total ? Math.round((api.yes_supply / total) * 100) : 50;
-  const end = new Date(api.close_at * 1000);
-  return {
-    id: api.market_id,
-    title: `On-chain CLOB market ${api.market_id.slice(0, 8)}…`,
-    shortTitle: `CLOB ${api.market_id.slice(0, 6)}…${api.market_id.slice(-4)}`,
-    category: "Trending",
-    eyebrow: "On-chain · Stellar CLOB",
-    mark: { label: "CLOB", tone: "#0f766e" },
-    closesAt: end.toISOString(),
-    closeLabel: end.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-    volume: api.collateral / 10_000_000,
-    liquidity: api.collateral / 10_000_000,
-    traders: 0,
-    change: 0,
-    yes,
-    no: 100 - yes,
-    sparkline: Array(11).fill(yes),
-    outcomes: [
-      { label: "Yes", price: yes, tone: "yes" },
-      { label: "No", price: 100 - yes, tone: "no" },
-    ],
-    description: "Live on-chain market indexed from the Stellar CLOB.",
-    resolution: "Resolves through the market's registered resolver and the result relay.",
-    live: true,
-    tags: ["On-chain"],
-  };
-}
-
 async function enrichApiMarket(api: ApiMarket): Promise<Market> {
-  try {
-    return (await fetchGammaMarket(api.market_id)) ?? fallbackMarket(api);
-  } catch {
-    return fallbackMarket(api);
+  const meta = await fetchGammaMarket(api.market_id);
+  if (!meta) {
+    throw new Error(`Polymarket metadata is unavailable for ${api.market_id}`);
   }
+  const history = api.history ?? [];
+  const lastTradeCents = api.last_price !== null && api.last_price !== undefined
+    ? apiPriceToCents(api.last_price)
+    : null;
+  const lastYes = lastTradeCents === null
+    ? meta.yes
+    : Math.max(1, Math.min(99, Math.round(api.last_outcome === 1 ? 100 - lastTradeCents : lastTradeCents)));
+  const firstYes = history[0]?.yes ?? lastYes;
+  const change = history.length > 1 ? lastYes - firstYes : 0;
+  const closeAt = new Date(api.close_at * 1000);
+  const outcomeCount = api.outcome_count ?? meta.outcomes.length;
+  const liveOutcomes = api.outcomes ?? [];
+  const outcomes = meta.outcomes.slice(0, outcomeCount).map((outcome, index) => {
+    const live = liveOutcomes.find((row) => row.index === index);
+    return {
+      ...outcome,
+      price: live?.price
+        ? Math.max(1, Math.min(99, Math.round(apiPriceToCents(live.price))))
+        : index === 0
+          ? lastYes
+          : index === 1
+            ? 100 - lastYes
+            : outcome.price,
+      tone: index === 0 ? "yes" as const : index === 1 ? "no" as const : "neutral" as const,
+    };
+  });
+  return {
+    ...meta,
+    closesAt: closeAt.toISOString(),
+    closeLabel: closeAt.toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }),
+    volume: api.volume ?? meta.volume,
+    liquidity: meta.liquidity,
+    traders: api.traders ?? 0,
+    tradeCount: api.trade_count ?? history.length,
+    yes: lastYes,
+    no: outcomes[1]?.price ?? 100 - lastYes,
+    change,
+    sparkline: history.map((point) => point.yes),
+    priceHistory: history,
+    outcomes,
+    outcomeCount,
+    supplies: (api.supplies ?? []).map(apiSharesToUi),
+    metadata: api.metadata ?? null,
+    status: api.status,
+    resolved: api.resolved,
+    winningOutcome: api.winning_outcome,
+    live: api.status === "open" && !api.resolved,
+  };
 }
 
 export async function fetchLiveMarkets(limit = 9): Promise<{ markets: Market[]; total: number }> {
   const rows = await fetchApiMarkets();
+  const settled = await Promise.allSettled(
+    rows.slice(0, limit).map((row) => enrichApiMarket(row))
+  );
+  const markets = settled.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : []
+  );
+  if (rows.length > 0 && markets.length === 0) {
+    const firstError = settled.find((result) => result.status === "rejected");
+    throw firstError && firstError.status === "rejected"
+      ? firstError.reason
+      : new Error("Could not load market metadata");
+  }
+  return { markets, total: rows.length };
+}
+
+export async function fetchLiveMarket(marketId: string): Promise<Market> {
+  return enrichApiMarket(await fetchApiMarket(marketId));
+}
+
+export async function fetchMarketOrders(
+  marketId: string,
+  options: { owner?: string; status?: "open" | "filled" | "all"; limit?: number } = {},
+): Promise<OpenOrder[]> {
+  const params = new URLSearchParams();
+  if (options.owner) params.set("owner", options.owner);
+  if (options.status) params.set("status", options.status);
+  params.set("limit", String(options.limit ?? 100));
+  const data = await getJson<{ orders: ApiOrder[] }>(
+    `/markets/${safeMarketId(marketId)}/orders?${params.toString()}`,
+    5_000,
+  );
+  return data.orders.map((order) => ({
+    orderId: order.order_id,
+    marketId: order.market_id,
+    owner: order.owner,
+    outcome: order.outcome,
+    side: order.side === 1 ? 1 : 0,
+    price: apiPriceToCents(order.price),
+    originalAmount: apiSharesToUi(order.original_amount),
+    remaining: apiSharesToUi(order.remaining),
+    status: order.status,
+    at: order.at,
+  }));
+}
+
+export async function fetchMarketPosition(
+  marketId: string,
+  owner: string,
+): Promise<Position> {
+  const data = await getJson<ApiPosition>(
+    `/positions/${safeMarketId(marketId)}/${encodeURIComponent(safeOwner(owner))}`,
+    5_000,
+  );
   return {
-    markets: await Promise.all(rows.slice(0, limit).map(enrichApiMarket)),
-    total: rows.length,
+    marketId: data.market_id,
+    owner: data.owner,
+    outcomes: Object.fromEntries(
+      Object.entries(data.outcomes ?? { "0": data.yes, "1": data.no }).map(([key, value]) => [
+        key,
+        apiSharesToUi(value),
+      ]),
+    ),
+    yes: apiSharesToUi(data.yes),
+    no: apiSharesToUi(data.no),
   };
 }
 
-export async function fetchLiveMarket(marketId: string): Promise<Market | null> {
-  try {
-    const api = await fetchApiMarket(marketId);
-    return enrichApiMarket(api);
-  } catch {
-    return null;
-  }
+function tradeToActivity(trade: ApiTrade): Activity {
+  return {
+    id: trade.id,
+    marketId: trade.market_id,
+    side: trade.outcome === 0 ? "YES" : trade.outcome === 1 ? "NO" : `OUTCOME ${trade.outcome + 1}`,
+    price: apiPriceToCents(trade.price),
+    amount: apiSharesToUi(trade.amount),
+    buyer: trade.buyer,
+    seller: trade.seller,
+    at: trade.at,
+    txHash: trade.tx_hash,
+  };
+}
+
+export async function fetchMarketActivity(
+  marketId: string,
+  limit = 50,
+): Promise<Activity[]> {
+  const data = await getJson<{ trades: ApiTrade[] }>(
+    `/markets/${safeMarketId(marketId)}/activity?limit=${limit}`,
+    5_000,
+  );
+  return data.trades.map(tradeToActivity);
+}
+
+export async function fetchRecentTrades(limit = 30): Promise<Activity[]> {
+  const data = await getJson<{ trades: ApiTrade[] }>(`/trades/recent?limit=${limit}`, 5_000);
+  return data.trades.map(tradeToActivity);
 }
 
 export interface CuratorCandidate {

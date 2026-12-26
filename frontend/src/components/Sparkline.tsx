@@ -10,6 +10,7 @@ interface SparklineProps {
 }
 
 function points(data: number[], width: number, height: number): string {
+  if (data.length < 2) return "";
   const min = Math.min(...data);
   const max = Math.max(...data);
   const spread = max - min || 1;
@@ -31,6 +32,9 @@ export function Sparkline({
   strokeWidth = 2,
 }: SparklineProps) {
   const gradientId = useId().replace(/:/g, "");
+  if (data.length < 2) {
+    return <div className="sparkline sparkline--empty" aria-hidden="true" />;
+  }
   const line = points(data, width, height);
   const area = `0,${height} ${line} ${width},${height}`;
   return (

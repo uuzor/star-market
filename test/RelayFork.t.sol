@@ -62,11 +62,10 @@ contract RelayForkTest is Test {
     uint256 nonce;
 
     function setUp() public {
-        string memory rpc = vm.envOr("POLYGON_RPC_URL", string(""));
-        if (bytes(rpc).length == 0) {
-            vm.skip(true);
-            return;
-        }
+        string memory rpc = vm.envOr(
+            "POLYGON_MAINNET_RPC_URL",
+            string("https://polygon-bor-rpc.publicnode.com")
+        );
         vm.createSelectFork(rpc);
         ctf = ICTFFork(CTF);
         gw = new MockGateway();
@@ -77,8 +76,9 @@ contract RelayForkTest is Test {
 
     function _condition(uint256[] memory payouts) internal returns (bytes32 id) {
         bytes32 qid = keccak256(abi.encode("fork-question", nonce++));
-        ctf.prepareCondition(address(this), qid, 2);
-        id = ctf.getConditionId(address(this), qid, 2);
+        uint256 slots = payouts.length == 0 ? 2 : payouts.length;
+        ctf.prepareCondition(address(this), qid, slots);
+        id = ctf.getConditionId(address(this), qid, slots);
         if (payouts.length > 0) {
             ctf.reportPayouts(qid, payouts);
         }
@@ -91,13 +91,17 @@ contract RelayForkTest is Test {
     }
 
     function _assertPayload(bytes32 id, uint8 outcome) internal view {
+        _assertPayload(id, outcome, 2);
+    }
+
+    function _assertPayload(bytes32 id, uint8 outcome, uint8 count) internal view {
         bytes memory p = gw.payload();
         assertEq(p.length, 43, "payload len");
-        assertEq(uint8(p[0]), 1, "version");
+        assertEq(uint8(p[0]), 2, "version");
         for (uint256 i; i < 32; i++) {
             assertEq(uint8(p[1 + i]), uint8(id[i]), "market id");
         }
-        assertEq(uint8(p[33]), 2, "outcome count");
+        assertEq(uint8(p[33]), count, "outcome count");
         assertEq(uint8(p[34]), outcome, "outcome");
         uint64 ts;
         for (uint256 i; i < 8; i++) {
@@ -170,6 +174,19 @@ contract RelayForkTest is Test {
         _assertPayload(V2_MARKET, 0);
         assertTrue(relay.relayed(V2_MARKET));
         assertEq(relay.relayedOutcome(V2_MARKET), 0);
+    }
+
+    function test_fork_multi_outcome_winner() public {
+        uint256[] memory p = new uint256[](3);
+        p[0] = 0;
+        p[1] = 0;
+        p[2] = 1;
+        bytes32 id = _condition(p);
+        relay.registerMarket(id, PolymarketResultRelay.PositionSystem.CTF, 3);
+        uint8 outcome = relay.relayResult{value: 0.01 ether}(id);
+        assertEq(outcome, 2);
+        _assertPayload(id, 2, 3);
+        assertEq(relay.relayedOutcome(id), 2);
     }
 
     function test_fork_duplicate_relay_reverts() public {

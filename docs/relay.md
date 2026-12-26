@@ -14,7 +14,7 @@ payoutNumerators/Denominator
 PolymarketResultRelay.relayResult(conditionId)   payload (43 bytes)
         │  gateway.callContract(destChain, destAddr, payload)
         │  gasService.payNativeGasForContractCall{value}
-        └──────────────► Axelar validators ──────────────► MarketSettlement.execute(...)
+        └──────────────► Axelar validators ──────────────► PredictionMarket.execute(...)
                                                               │ validate via gateway
                                                               │ check trusted relay
                                                               ▼
@@ -106,21 +106,49 @@ the trust key was stored as `Polygon-Sepolia` while Axelar sends `polygon-sepoli
 Fixed by registering the lowercase chain key; no contract change needed.
 
 
-### v2: hardened + creator pools (verified 2026-12-25)
+### v5: current CLOB v6 relay (2026-12-26)
+
+A fresh relay targets the current CLOB. The relay reads the mock CTF on Amoy,
+pays Axelar gas, and sends a 43-byte result payload to Stellar. The Stellar
+gateway approved the message; execution is time-gated until the test market's
+`end_time`, so no execution event is present yet.
 
 | Item | Address |
 | - | - |
-| Stellar settlement v2 | `CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P` |
-| USDC SAC (reused) | `CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY` |
-| Amoy relay (retargeted) | `0x7002Bd2060C8829d659ddE0d6254293624f3855C` |
-| Demo market / pool | `0x5555…55` / `0x6666…66` |
+| Stellar CLOB v6 | `CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR` |
+| Official testnet USDC SAC | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
+| Amoy relay (CLOB v6 destination) | `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
+| Trusted relay key on CLOB | `polygon-sepolia` / `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
+| Amoy mock CTF | `0x79e32C683087e7196aFC94283818deE4D5e5415d` |
+| Axelar gateway (Stellar) | `CB2JYOOZPHO43R57TC5PXV22QICKIDC5NKRF62BZG2J6JYFUIQPIAYY3` |
 
-Verified on-chain: `propose_trusted_relay` refused to execute early
-(`Error(Contract, #23)`), applied after the 60s timelock; `set_market_end` +
-`create_market` enforced `close_at <= end_time`; a pool of 200,000,000 stroops
-was joined, the result auto-delivered by Axelar, and `claim_pool` paid
-**196,000,000** stroops with a **4,000,000** stroop creator fee, draining the
-contract to 0.
+The relay deployment is
+[`0x5e98df26…`](https://amoy.polygonscan.com/tx/0x5e98df26566d819cca249f44d29ecf44a9aded945ab2bc04976f959db613ecda).
+A result relay transaction
+[`0xab09552e…`](https://amoy.polygonscan.com/tx/0xab09552ed7a4664336a0501bee7b3a7c686e2c6232a97e84c6afa71badaddc4b)
+produced Axelar message `0xab09552e…-3`, which the Stellar gateway approved at
+ledger 6459291. Its execution is time-gated until the market's `end_time`; a
+time-relaxed clone confirmed the Stellar resolve and redeem payout path with a
+live 5 USDC redemption.
+
+### v4: official-USDC CLOB v5 (2026-12-26)
+
+The CLOB was redeployed with Circle's official testnet USDC SAC
+`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`. A fresh Amoy relay
+was deployed with CLOB v5 as its constructor destination; the old relay and
+custom-USDC CLOB remain historical.
+
+| Item | Address |
+| - | - |
+| Stellar CLOB v5 | `CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4` |
+| Official testnet USDC SAC | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` |
+| Amoy relay (CLOB v5 destination) | `0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428` |
+| Trusted relay key on CLOB | `polygon-sepolia` / `0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428` |
+| Amoy mock CTF | `0x79e32C683087e7196aFC94283818deE4D5e5415d` |
+
+Both live condition IDs were recreated on CLOB v5 and registered on the new
+relay. The markets start with zero collateral and fresh order books; old v4
+positions are not migrated.
 
 ### v3: relay destination updated to CLOB v4 (2026-12-26)
 
@@ -148,8 +176,8 @@ Live keeper run:
 - refund: `1799071200`
 - relay registration: confirmed (`markets(id)` → system 0, slots 2, registered)
 - mock CTF result: seeded NO (`setPayout(0, 1)`) as a testnet fixture
-- keeper currently skips with `CTF result is available before the Stellar close
-  time`; after close it will call `relayResult` and Axelar will deliver to CLOB
+- keeper skips with `CTF result is available before the Stellar end time` until
+  the Polymarket end time; then it calls `relayResult` and Axelar delivers to CLOB
 
 ## Message format
 
@@ -159,65 +187,73 @@ side keeps them in lockstep.
 
 | Offset | Size | Field | Notes |
 | - | - | - | - |
-| 0 | 1 | version | `1` |
+| 0 | 1 | version | `2` |
 | 1 | 32 | market_id | Polymarket CTF `conditionId` |
-| 33 | 1 | outcome_count | `2` (binary only) |
-| 34 | 1 | winning_outcome | `0`, `1`, or `0xFF` (void → refund) |
+| 33 | 1 | outcome_count | `2..32` |
+| 34 | 1 | winning_outcome | `0..outcome_count-1`, or `0xFF` (void → refund) |
 | 35 | 8 | resolved_at | unix seconds |
 
 Result mapping on Polygon:
 
-- `[1, 0]` payout → outcome `0`
-- `[0, 1]` payout → outcome `1`
-- equal numerators (`[1,1]` etc.) → void `0xFF` (refund)
-- anything else → `AmbiguousPayout` revert (curator investigates)
+- one numerator equals `payoutDenominator` and every other numerator is `0`
+  → that outcome index
+- all numerators equal → void `0xFF` (refund)
+- any partial split, or more than one full winner → `AmbiguousPayout` /
+  `AmbiguousMultiPayout` revert (curator investigates)
+
+The relay registers direct CTF conditions with 2–32 outcomes. Polymarket V2
+PositionManager markets remain binary-only because their payout reader is
+binary.
 
 ## Trust model
 
 - **Curator allowlist.** `registerMarket` is owner-only and accepts only CTF
-  binary conditions that exist in Conditional Tokens. The Stellar side also only
-  accepts results for markets it created, keyed by the same conditionId.
+  conditions that exist in Conditional Tokens. The Stellar side only accepts
+  results for markets it created, keyed by the same conditionId.
 - **Permissionless relay.** `relayResult` can be called by anyone once
   `payoutDenominator != 0`. It is idempotent per conditionId.
 - **No off-chain oracle.** The payout is read from CTF. UMA is Polymarket's
   oracle; you inherit its dispute risk, not a new one.
 - **Stellar sender check.** Axelar proves a message came through the gateway, but
-  not who sent it. `MarketSettlement` requires `source_chain`/`source_address` to
-  match a configured trusted relay. Changes are timelocked:
-  `propose_trusted_relay` -> wait `timelock_delay` -> `execute_trusted_relay_change`
-  (owner can `cancel_trusted_relay_change`).
+  not who sent it. `PredictionMarket` requires `source_chain`/`source_address` to
+  match a configured trusted relay. The current setter is owner-only and
+  immediate; a timelock/two-step setter is still a CLOB backlog item.
 
 ## Anti-drain and refunds
 
-- **No short-ending markets.** `MIN_LEAD_TIME = 72h` rejects `end_time < now +
-  72h` (`MarketEndsTooSoon`), and `MIN_BETTING_WINDOW = 24h` rejects `close_at <
-  now + 24h` (`BettingWindowTooShort`).
-- **Betting stops well before settlement.** `close_at + 24h <= end_time`, where
-  `end_time` is the curator-set Polymarket end. A late bettor cannot trade
-  against a result that is already knowable. Violations revert
-  `CloseMarginTooSmall`.
-- **Refunds wait out the result.** `refund_after >= end_time + 72h`, so a side
-  that already knows it lost cannot refund at par. Violations revert
-  `RefundGraceTooSmall`. Betting after `close_at` reverts `BettingClosed`.
-- **Emergency stops.** The owner can `pause_staking` / `unpause_staking`
-  globally; a market creator or the owner can `close_betting_early` (it only
-  moves `close_at` earlier, never later).
-- **Bounded horizon.** `end_time <= now + 30d`, keeping the `Market` entry inside
-  its TTL. Anyone can call `bump_market` to refresh it.
-- **Instance TTL.** Owner/config/trusted-relay state is bumped on every state
-  change, so it cannot silently expire.
-- `refund` is the no-result fallback after `refund_after`; a void result also
-  refunds via `claim`.
-- If a resolved market's winning side has zero stake, claims refund everyone
-  instead of locking funds.
-- Creator fee is capped at 5% (`MAX_FEE_BPS = 500`) and taken from winnings only.
+The current CLOB is N-outcome (2–32) and enforces:
 
-## Deposits (CCTP) — not in this repo yet
+- `outcome_count` between 2 and 32; split mints one share per outcome.
+- `close_at >= now + 24h`, `close_at <= now + 365d`,
+  `end_time >= now + 72h`, `close_at <= end_time - 24h`, and
+  `refund_after >= end_time + 7d`.
+- Trading stops at `close_at`; resolution requires `end_time` to have passed
+  and is rejected once `refund_after` opens.
+- A global pause blocks split/place/match/transfer. Merge, cancel, resolve,
+  redeem and refund stay available.
+- `refund` pays an equal share of collateral per free outcome share after
+  `refund_after`, returning 1 USDC per complete set. Active orders must be
+  cancelled first.
+- Instance and persistent TTLs are extended on state changes.
 
-The relay covers result settlement only. To let users deposit from other chains,
-use CCTP, and be careful with decimals: **CCTP carries 6 decimals, Stellar USDC
-has 7.** Multiply by 10 on the way in and divide on the way out, and decide
-explicitly what happens to dust. This is a separate piece of work.
+Remaining operational gaps:
+
+- A trusted-relay change is immediate, not timelocked.
+- Complete-set matching currently accepts one order per outcome, but there is
+  no separate fee/rebate policy for creators yet.
+- Polymarket V2 PositionManager markets are still binary-only.
+
+## Deposits (CCTP) — designed, not in this app yet
+
+The relay covers result settlement only. The Polygon Amoy -> Stellar testnet
+CCTP V2 route is verified: Polygon domain 7, Stellar domain 27, Standard
+Transfer only, and `CctpForwarder` for Stellar recipients. CCTP carries 6
+decimals and Stellar USDC has 7; inbound mints scale by 10.
+
+The collateral mismatch is resolved: the live CLOB now uses Circle's official
+testnet USDC SAC (`CBIELTK6...`). The CCTP deposit itself remains deferred. The
+exact contracts, hook encoding, retry rules, and trade flow are in
+[cctp-deposit.md](cctp-deposit.md).
 
 ## Testnet runbook
 
@@ -262,11 +298,11 @@ run needs a CTF-compatible contract on Amoy. The repo includes a mock for that.
 4. Set the market's Polymarket end time, create it, register it on Polygon, set a
    test payout, and trigger:
    ```bash
-   # set_market_end(market_id, end_time)  — curator only; end_time <= now + 30d
-   # create_market(creator, market_id, close_at, refund_after, fee_bps)
+   # create_market(market_id, outcome_count, close_at, end_time, refund_after,
+   #               metadata_hash, metadata_uri)
    #   requires end_time >= now + 72h, close_at >= now + 24h,
-   #   close_at + 24h <= end_time and refund_after >= end_time + 72h
-   # registerMarket(conditionId, 0 /*CTF*/, 2)  — owner only
+   #   close_at + 24h <= end_time and refund_after >= end_time + 7d
+   # registerMarket(conditionId, 0 /*CTF*/, outcomeCount)  — owner only
    # MockConditionalTokens.setCondition(id, 2) then setPayout(id, 1, 0)
    cast send <relay> "relayResult(bytes32)" <id> --value 0.05ether \
      --rpc-url $AMOY_RPC --private-key $PRIVATE_KEY
@@ -276,25 +312,6 @@ run needs a CTF-compatible contract on Amoy. The repo includes a mock for that.
 
 Get the gas estimate for `payNativeGasForContractCall` from the Axelar SDK using
 the Stellar testnet chain name as the destination.
-
-## Creator-hosted pools
-
-A creator opens a named pool for an existing market and shares `pool_id` as the
-link; friends stake into one pot and winners split it; the creator takes
-`fee_bps` (capped at 5%). No LP or order book.
-
-```bash
-stellar contract invoke --id <settlement> --source alice --network testnet -- \
-  create_pool --creator <G...> --pool_id <32-byte hex> --market_id <conditionId hex> --fee_bps 200
-stellar contract invoke --id <settlement> --source alice --network testnet -- \
-  join_pool --staker <G...> --pool_id <hex> --outcome 0 --amount 100000000
-stellar contract invoke --id <settlement> --source alice --network testnet -- \
-  claim_pool --staker <G...> --pool_id <hex>
-```
-
-`refund_pool` mirrors the market-level refund. Pools reuse the market's close
-time and resolved outcome, so one relayed result settles every pool on that
-market. Pool staking also honours the global staking pause.
 
 ## Before real money
 

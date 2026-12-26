@@ -7,23 +7,35 @@ interface ProbabilityChartProps {
   range?: ChartRange;
 }
 
-const RANGE_LABELS: Record<ChartRange, string[]> = {
-  "1H": ["-45m", "-30m", "-15m", "Now"],
-  "6H": ["-6h", "-4h", "-2h", "Now"],
-  "1D": ["-24h", "-18h", "-12h", "-6h", "Now"],
-  "1W": ["Dec 18", "Dec 20", "Dec 22", "Dec 24", "Today"],
-  "1M": ["4w", "3w", "2w", "1w", "Today"],
-  ALL: ["Dec 18", "Dec 20", "Dec 22", "Dec 24", "Today"],
+const RANGE_MS: Record<ChartRange, number | null> = {
+  "1H": 60 * 60 * 1000,
+  "6H": 6 * 60 * 60 * 1000,
+  "1D": 24 * 60 * 60 * 1000,
+  "1W": 7 * 24 * 60 * 60 * 1000,
+  "1M": 30 * 24 * 60 * 60 * 1000,
+  ALL: null,
 };
 
-const RANGE_POINTS: Record<ChartRange, number> = {
-  "1H": 4,
-  "6H": 4,
-  "1D": 5,
-  "1W": 8,
-  "1M": 11,
-  ALL: 11,
-};
+function rangePoints(history: { t: number; yes: number }[], range: ChartRange) {
+  const window = RANGE_MS[range];
+  if (window === null) return history;
+  const cutoff = Date.now() - window;
+  return history.filter((point) => point.t * 1000 >= cutoff);
+}
+
+function axisLabels(points: { t: number; yes: number }[]): string[] {
+  if (points.length < 2) return [];
+  const start = points[0].t * 1000;
+  const end = points[points.length - 1].t * 1000;
+  const span = end - start;
+  const clock = span <= 2 * 24 * 60 * 60 * 1000;
+  return [0, 1, 2, 3].map((index) => {
+    const stamp = new Date(start + (span * index) / 3);
+    return stamp.toLocaleString("en-US", clock
+      ? { month: "short", day: "numeric", hour: "numeric" }
+      : { month: "short", day: "numeric" });
+  });
+}
 
 const WIDTH = 820;
 const HEIGHT = 280;
@@ -47,7 +59,9 @@ export function ProbabilityChart({ market, tall = false, range = "1W" }: Probabi
   const gradientId = useId().replace(/:/g, "");
   const width = WIDTH - PAD.left - PAD.right;
   const height = (tall ? HEIGHT + 30 : HEIGHT) - PAD.top - PAD.bottom;
-  const series = market.sparkline.slice(-RANGE_POINTS[range]);
+  const points = rangePoints(market.priceHistory, range);
+  const labels = axisLabels(points);
+  const series = points.map((point) => point.yes);
   const noSeries = series.map((value) => 100 - value);
   const yesPoints = buildPoints(series, width, height);
   const noPoints = buildPoints(noSeries, width, height);
@@ -58,7 +72,15 @@ export function ProbabilityChart({ market, tall = false, range = "1W" }: Probabi
   const area = `${yesPath} L ${PAD.left + width} ${PAD.top + height} L ${PAD.left} ${
     PAD.top + height
   } Z`;
-  const labels = RANGE_LABELS[range];
+  const pillX = lastYes ? (lastYes.x > PAD.left + width - 60 ? lastYes.x - 61 : lastYes.x + 13) : 0;
+  const pillY = lastYes ? Math.max(PAD.top + 4, lastYes.y - 7) : 0;
+  if (points.length < 2) {
+    return (
+      <div className={`probability-chart probability-chart--empty ${tall ? "probability-chart--tall" : ""}`}>
+        <p>No matched trades in this range yet. The chart appears after the first on-chain trade.</p>
+      </div>
+    );
+  }
 
   return (
     <div className={`probability-chart ${tall ? "probability-chart--tall" : ""}`}>
@@ -66,9 +88,12 @@ export function ProbabilityChart({ market, tall = false, range = "1W" }: Probabi
         <span>
           <i style={{ background: "var(--yes)" }} /> {market.outcomes[0].label}
         </span>
-        <span>
-          <i style={{ background: "var(--no)" }} /> {market.outcomes[1].label}
-        </span>
+        {market.outcomes[1] && (
+          <span>
+            <i style={{ background: "var(--no)" }} /> {market.outcomes[1].label}
+          </span>
+        )}
+        {market.outcomeCount > 2 && <span className="chart-more">+{market.outcomeCount - 2} more</span>}
       </div>
       <svg viewBox={`0 0 ${WIDTH} ${tall ? HEIGHT + 30 : HEIGHT}`} role="img" aria-label="Probability history">
         <defs>
@@ -97,7 +122,7 @@ export function ProbabilityChart({ market, tall = false, range = "1W" }: Probabi
         })}
         {labels.map((label, index) => (
           <text
-            key={label}
+            key={`${label}-${index}`}
             x={PAD.left + (index / (labels.length - 1)) * width}
             y={PAD.top + height + 24}
             textAnchor={index === 0 ? "start" : index === labels.length - 1 ? "end" : "middle"}
@@ -111,7 +136,7 @@ export function ProbabilityChart({ market, tall = false, range = "1W" }: Probabi
         <path d={yesPath} fill="none" stroke="var(--yes)" strokeWidth="2.6" />
         <circle cx={lastYes.x} cy={lastYes.y} r="5" fill="var(--yes)" />
         <circle cx={lastNo.x} cy={lastNo.y} r="4" fill="var(--no)" />
-        <g transform={`translate(${lastYes.x + 13}, ${lastYes.y - 7})`}>
+        <g transform={`translate(${pillX}, ${pillY})`}>
           <rect width="48" height="25" rx="7" fill="var(--ink)" />
           <text x="24" y="17" textAnchor="middle" className="chart-pill">
             {market.yes}%

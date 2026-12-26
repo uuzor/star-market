@@ -5,6 +5,7 @@ from pm_indexer.projector import Ingestor
 from tests.helpers import (
     ALICE,
     BOB,
+    CAROL,
     MARKET_ID,
     P40,
     P50,
@@ -133,3 +134,26 @@ def test_resolve_and_redeem(ingestor: Ingestor) -> None:
         assert market is not None and market.resolved
         assert market.winning_outcome == 0
         assert pos is not None and pos.balance == 0
+
+def test_multi_outcome_complete_set(ingestor: Ingestor) -> None:
+    for raw in [
+        market_created(1, outcome_count=3),
+        split(2, ALICE),
+        split(3, BOB),
+        split(4, CAROL),
+        place(5, 1, ALICE, 0, 0, 3_000_000),
+        place(6, 2, BOB, 1, 0, 3_000_000),
+        place(7, 3, CAROL, 2, 0, 4_000_000),
+        complete_set(8, "mint", 1, 2, 4 * SHARE, order_ids=[1, 2, 3]),
+    ]:
+        ingestor.ingest(raw)
+
+    with ingestor.sessions() as session:
+        market = session.get(Market, MARKET_ID)
+        assert market is not None
+        assert market.outcome_count == 3
+        assert market.supplies == [34 * SHARE, 34 * SHARE, 34 * SHARE]
+        assert market.collateral == 34 * SHARE
+        assert session.get(Position, (MARKET_ID, CAROL, 0)).balance == 10 * SHARE
+        assert session.get(Position, (MARKET_ID, CAROL, 1)).balance == 10 * SHARE
+        assert session.get(Position, (MARKET_ID, CAROL, 2)).balance == 14 * SHARE

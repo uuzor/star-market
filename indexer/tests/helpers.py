@@ -30,6 +30,7 @@ _INT128 = {
 _U64 = {
     "order_id",
     "close_at",
+    "end_time",
     "refund_after",
     "resolved_at",
     "buy_order_id",
@@ -37,9 +38,9 @@ _U64 = {
     "yes_order_id",
     "no_order_id",
 }
-_U32 = {"outcome", "side"}
+_U32 = {"outcome", "side", "outcome_count"}
 _BOOL = {"paused"}
-_BYTES32 = {"market_id"}
+_BYTES32 = {"market_id", "metadata_hash"}
 _ADDRESS = {"owner", "from", "to", "resolver"}
 
 _CAMEL = re.compile(r"(?<!^)(?=[A-Z])")
@@ -62,6 +63,8 @@ def _value_scval(field: str, value):
         return {"bytes": value}
     if field in _ADDRESS:
         return {"address": value}
+    if field == "order_ids":
+        return {"vec": [{"u64": str(item)} for item in value]}
     if isinstance(value, bool):
         return {"bool": value}
     if isinstance(value, int):
@@ -90,12 +93,28 @@ def event(event_id: int, name: str, payload: dict, tx: str | None = None) -> dic
 
 
 def market_created(
-    event_id: int, close_at: int = CLOSE_AT, refund_after: int = REFUND_AFTER
+    event_id: int,
+    close_at: int = CLOSE_AT,
+    refund_after: int = REFUND_AFTER,
+    outcome_count: int = 2,
+    end_time: int = CLOSE_AT,
+    metadata_hash: str = "00" * 32,
+    metadata_uri: str = "",
+    tx: str | None = None,
 ) -> dict:
     return event(
         event_id,
         "MarketCreated",
-        {"market_id": MARKET_ID, "close_at": close_at, "refund_after": refund_after},
+        {
+            "market_id": MARKET_ID,
+            "outcome_count": outcome_count,
+            "close_at": close_at,
+            "end_time": end_time,
+            "refund_after": refund_after,
+            "metadata_hash": metadata_hash,
+            "metadata_uri": metadata_uri,
+        },
+        tx=tx,
     )
 
 
@@ -153,15 +172,19 @@ def trade(
 
 
 def complete_set(
-    event_id: int, kind: str, yes_id: int, no_id: int, amount: int
+    event_id: int,
+    kind: str,
+    yes_id: int,
+    no_id: int,
+    amount: int,
+    order_ids: list[int] | None = None,
 ) -> dict:
     name = "CompleteSetMinted" if kind == "mint" else "CompleteSetMerged"
     return event(
         event_id,
         name,
         {
-            "yes_order_id": yes_id,
-            "no_order_id": no_id,
+            "order_ids": order_ids if order_ids is not None else [yes_id, no_id],
             "market_id": MARKET_ID,
             "amount": amount,
         },
@@ -178,6 +201,26 @@ def cancel(event_id: int, order_id: int, owner: str, remaining: int) -> dict:
 
 def resolve(event_id: int, outcome: int = 0) -> dict:
     return event(event_id, "MarketResolved", {"market_id": MARKET_ID, "outcome": outcome})
+
+
+def result_applied(
+    event_id: int,
+    outcome: int = 0,
+    resolved_at: int = 1_800_000_000,
+    source_chain: str = "polygon-sepolia",
+    tx: str | None = None,
+) -> dict:
+    return event(
+        event_id,
+        "ResultApplied",
+        {
+            "market_id": MARKET_ID,
+            "outcome": outcome,
+            "resolved_at": resolved_at,
+            "source_chain": source_chain,
+        },
+        tx=tx,
+    )
 
 
 def redeem(event_id: int, owner: str, payout: int) -> dict:

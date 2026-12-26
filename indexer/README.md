@@ -238,13 +238,13 @@ python -m pm_indexer keeper --follow --from-queue
 Rules:
 
 - Fetches `conditionId`, `question`, `outcomes`, and `endDate` from Gamma.
-- Only binary CTF (V1) markets are accepted. The keeper reads
+- Direct CTF (V1) markets with 2–32 outcomes are accepted. The keeper reads
   `getOutcomeSlotCount` on Polygon and refuses to create a Stellar market when
   the condition is absent from the CTF (the V2/PositionManager case). V2
   metadata, `negRisk` markets, and ambiguous low-byte-zero ids are also rejected.
-- `close_at = endDate - KEEPER_CLOSE_BUFFER_SECONDS`, and the CLOB still
-  enforces a 24-hour minimum close delay.
-- `refund_after = close_at + KEEPER_REFUND_GRACE_SECONDS`; the CLOB requires at
+- `close_at = endDate - max(KEEPER_CLOSE_BUFFER_SECONDS, 24h)`, so the CLOB's
+  24-hour close rule and the on-chain end-time guard both hold.
+- `refund_after = endDate + KEEPER_REFUND_GRACE_SECONDS`; the CLOB requires at
   least 7 days.
 - Creates the Stellar market first, then registers the Polygon relay market.
 - Relays only after `close_at`, and never after the refund window opens.
@@ -260,10 +260,14 @@ the CLOB `set_trusted_relay`; that remains an owner setup step.
 
 ```text
 GET  /health
+GET  /settlements?limit=100&offset=0
 GET  /markets
 GET  /markets/{market_id}
 GET  /markets/{market_id}/book?depth=20
 GET  /markets/{market_id}/trades?limit=50
+GET  /markets/{market_id}/orders?owner=&status=open&limit=100
+GET  /markets/{market_id}/activity?limit=50
+GET  /trades/recent?limit=50
 GET  /orders/{order_id}
 GET  /positions/{market_id}/{owner}
 POST /curator/preview
@@ -272,9 +276,18 @@ GET  /curator/requests/{condition_id}
 POST /webhooks/mercury
 ```
 
+`/settlements` is the public lifecycle ledger. It returns one row per indexed
+market plus any curator request that has not been indexed yet, newest first.
+Rows carry `stage` (`queued`, `created`, `open`, `closed`, `relayed`,
+`delivered`, `resolved`, `refundable`, or `error`) and the transaction hashes
+that are actually stored: Stellar `creation_tx`, Polygon `relay_tx` when the
+keeper recorded it, Stellar `delivery_tx` from `result_applied`, and
+`resolve_tx` from `market_resolved`. Relay registration on Polygon is not
+indexed and is intentionally omitted.
+
 The curator endpoints back the `/create` form. `preview` resolves a Polymarket
-URL or condition id through Gamma, applies the binary-V1/close-lead/refund
-policy, and verifies `getOutcomeSlotCount == 2` on Polygon. `POST
+URL or condition id through Gamma, applies the direct-CTF/close-lead/refund
+policy, and verifies `2 <= getOutcomeSlotCount <= 32` on Polygon. `POST
 /curator/requests` queues an eligible condition for
 `pm_indexer keeper --from-queue`; the status endpoint reports `queued`,
 `created`, `ready`, `relayed`, or `error`.
@@ -287,7 +300,11 @@ Book status:
 - `refundable` — `refund_after` has passed without a result
 - `resolved` — result has arrived
 
-Prices and share amounts are raw 7-decimal integers. `price_scale` is
+`/markets` includes `outcome_count`, `supplies`, metadata, total/24h volume,
+`trade_count`, `traders`, `holders`, liquidity/depth, open interest,
+per-outcome stats, `last_price`, `last_outcome`, and a compact YES-price
+`history`. `last_outcome` lets a binary client convert a NO trade back to a YES
+price. Prices and share amounts are raw 7-decimal integers. `price_scale` is
 `10_000_000`; divide by it for display.
 
 Example:
@@ -321,11 +338,12 @@ events stay ordered and idempotent. Polling remains the source of truth.
 `init-db` creates:
 
 - `raw_events` — Mercury event envelope, XDR, decoded name/payload
-- `markets` — close time, refund deadline, resolution, supply/collateral
+- `markets` — outcome count, close/end/refund times, supplies/collateral, metadata anchor
 - `orders` — limit orders with remaining size and status
 - `trades` — same-outcome executions
 - `complete_sets` — buy/buy mint and sell/sell merge activity
-- `positions` — free YES/NO balances per owner
+- `positions` — free per-outcome balances per owner
+- `market_metadata` — metadata hash/URI plus optional Gamma title/tags/images
 - `sync_state` — event-source cursor and last sync time
 
 For production, add Alembic migrations before changing these tables. The current
@@ -338,7 +356,7 @@ cd indexer
 python -m pytest -q
 ```
 
-50 tests cover:
+67 tests cover:
 
 - Soroban XDR decoding (map data, snake_case topics, malformed input)
 - idempotent ingestion
@@ -359,34 +377,36 @@ python -m pytest -q
 
 ## Live status
 
-The service is implemented and tested. CLOB v4 is deployed on Stellar testnet at
-`CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`. Direct Soroban RPC
-ingestion is verified live: it decoded the v4 `market_created`, `split`, and
-`trusted_relay_set` events, then picked up a keeper-created market on the next
-poll without a Mercury JWT. Mercury remains optional and unconfigured here, so
-Mercury webhooks remain unverified.
+The service is implemented and tested. CLOB v6 is deployed on Stellar testnet at
+`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR` with Circle's official
+testnet USDC as collateral. Direct Soroban RPC ingestion is verified live: it
+decoded the v6 `market_created` and `trusted_relay_set` events without a Mercury
+JWT. The older v4 and v5 contracts remain historical. Mercury remains optional
+and unconfigured here, so Mercury webhooks remain unverified.
 
-The keeper has run against live services: it fetched a real Gamma market,
-created the matching CLOB market, and registered the condition on the Amoy
-relay. That market closes on 2026-12-28 14:00 UTC. The Amoy mock CTF result is
-pre-seeded as NO to exercise the time-gated settlement path; the real Gamma
-outcome is not known yet. The keeper remains in `--follow` mode and currently
-skips the early result, so it will relay through Axelar after close and before
-the refund window. Settlement cannot be exercised earlier because the CLOB
-rejects results before `close_at`.
+The earlier v4 keeper run fetched a real Gamma market, created the matching
+CLOB market, and registered the condition on the Amoy relay. For the v6
+migration, both Gamma conditions were recreated and registered directly on the
+new CLOB and relay. Both v6 markets close on 2026-12-28 14:00 UTC. The Amoy mock
+CTF result is pre-seeded as NO to exercise the time-gated settlement path; the
+real Gamma outcome is not known yet. The keeper's early-result guard still
+rejects delivery before `close_at`, so the first possible Axelar relay is after
+close and before the refund window.
 
 Current live testnet wiring:
 
 | Item | Address |
 | - | - |
-| CLOB v4 | `CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM` |
-| CLOB trusted relay (`polygon-sepolia`) | `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8` |
-| Amoy relay (CLOB v4 destination) | `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8` |
+| CLOB v6 | `CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR` |
+| CLOB trusted relay (`polygon-sepolia`) | `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
+| Amoy relay (CLOB v6 destination) | `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
 | Amoy mock CTF | `0x79e32C683087e7196aFC94283818deE4D5e5415d` |
 | Live keeper condition | `0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3` |
 
-The older relay `0x7002Bd2060C8829d659ddE0d6254293624f3855C` still points at
-the legacy `market-settlement` contract. Do not use it for CLOB v4 markets.
+The older relays `0x7002Bd2060C8829d659ddE0d6254293624f3855C`,
+`0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8`, and
+`0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428` target the legacy settlement and
+earlier CLOBs. Do not use them for CLOB v6 markets.
 
 ## Known limits
 

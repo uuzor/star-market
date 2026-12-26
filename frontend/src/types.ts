@@ -39,13 +39,38 @@ export interface Market {
   yes: number;
   no: number;
   sparkline: number[];
+  priceHistory: { t: number; yes: number }[];
   outcomes: Outcome[];
+  outcomeCount: number;
+  supplies: number[];
+  metadata?: MarketMetadata | null;
   description: string;
   resolution: string;
   live?: boolean;
   featured?: boolean;
   tags?: string[];
   sourceUrl?: string;
+  status?: string;
+  resolved?: boolean;
+  winningOutcome?: number | null;
+  tradeCount?: number;
+}
+
+export interface MarketMetadata {
+  condition_id?: string;
+  metadata_hash?: string | null;
+  metadata_uri?: string | null;
+  title?: string | null;
+  slug?: string | null;
+  description?: string | null;
+  category?: string | null;
+  tags?: string[];
+  outcomes?: string[];
+  image_url?: string | null;
+  icon_url?: string | null;
+  source_url?: string | null;
+  resolution_source?: string | null;
+  end_time?: number | null;
 }
 
 export interface BookLevel {
@@ -53,7 +78,14 @@ export interface BookLevel {
   amount: number;
 }
 
+export interface BookOutcome {
+  outcome: number;
+  bids: BookLevel[];
+  asks: BookLevel[];
+}
+
 export interface Book {
+  outcomes: BookOutcome[];
   yesBids: BookLevel[];
   yesAsks: BookLevel[];
   noBids: BookLevel[];
@@ -63,22 +95,34 @@ export interface Book {
 
 export interface Activity {
   id: string;
-  trader: string;
-  side: "YES" | "NO";
-  amount: number;
+  marketId: string;
+  marketTitle?: string;
+  side: string;
   price: number;
-  at: string;
+  amount: number;
+  buyer?: string | null;
+  seller?: string | null;
+  at: string | null;
+  txHash: string;
 }
 
-export interface Pool {
-  id: string;
-  name: string;
+export interface OpenOrder {
+  orderId: number;
   marketId: string;
-  creator: string;
-  members: number;
-  pot: number;
-  feeBps: number;
-  closeLabel: string;
-  outcome: "YES" | "NO" | "SPLIT";
-  avatarTones: string[];
+  owner: string;
+  outcome: number;
+  side: 0 | 1;
+  price: number;
+  originalAmount: number;
+  remaining: number;
+  status: string;
+  at: string | null;
+}
+
+export interface Position {
+  marketId: string;
+  owner: string;
+  outcomes: Record<string, number>;
+  yes: number;
+  no: number;
 }
