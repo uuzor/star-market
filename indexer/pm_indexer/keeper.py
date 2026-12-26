@@ -17,7 +17,7 @@ from stellar_sdk.xdr.sc_val import SCVal
 from web3 import Web3
 
 from .config import Settings
-from .soroban import SorobanViewClient
+from .soroban import SorobanViewClient, submitted_tx_hash
 
 log = logging.getLogger(__name__)
 
@@ -642,7 +642,7 @@ class StellarCurator:
             signer=self.keypair,
         )
         result = assembled.sign_and_submit()
-        return result.to_xdr() if hasattr(result, "to_xdr") else str(result or "")
+        return submitted_tx_hash(assembled, result)
 
 
 def build_keeper(settings: Settings, dry_run: bool = False) -> Keeper:

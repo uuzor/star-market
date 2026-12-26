@@ -122,6 +122,34 @@ was joined, the result auto-delivered by Axelar, and `claim_pool` paid
 **196,000,000** stroops with a **4,000,000** stroop creator fee, draining the
 contract to 0.
 
+### v3: relay destination updated to CLOB v4 (2026-12-26)
+
+CLOB v4 is a different Stellar contract from settlement v2. The v2 relay's
+destination is immutable without a 2-day timelock, so a new Amoy relay was
+deployed with CLOB v4 as its constructor destination.
+
+| Item | Address |
+| - | - |
+| Stellar CLOB v4 | `CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM` |
+| Amoy relay (CLOB v4 destination) | `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8` |
+| Trusted relay key on CLOB | `polygon-sepolia` / `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8` |
+| Amoy mock CTF | `0x79e32C683087e7196aFC94283818deE4D5e5415d` |
+| Legacy relay (v2 destination) | `0x7002Bd2060C8829d659ddE0d6254293624f3855C` |
+
+The new relay was deployed with `destinationChain=stellar-2026-q1-2` and
+`destinationAddress=CDU2…`; its `relayed`/`markets` state is separate from the
+old relay. CLOB `set_trusted_relay` is an immediate owner call, and the switch
+was verified by reading `trusted_relay("polygon-sepolia")` back as `0x0B08…`.
+
+Live keeper run:
+
+- condition: `0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3`
+- CLOB close: `1798466400` (2026-12-28 14:00 UTC)
+- refund: `1799071200`
+- relay registration: confirmed (`markets(id)` → system 0, slots 2, registered)
+- `relayResult` is intentionally not sent before close; the CLOB rejects it
+  with `TooEarly`.
+
 ## Message format
 
 Fixed 43-byte big-endian, no ABI envelope. `src/ResultPayload.sol` encodes it;

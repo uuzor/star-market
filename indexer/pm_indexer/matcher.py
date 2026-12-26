@@ -10,6 +10,7 @@ from stellar_sdk.contract import ContractClient
 from stellar_sdk.xdr.sc_val import SCVal
 
 from .models import Market, Order, utcnow
+from .soroban import submitted_tx_hash
 
 PRICE_SCALE = 10_000_000
 SIDE_BUY = 0
@@ -176,4 +177,4 @@ class SorobanMatcher:
             signer=self.keypair,
         )
         result = assembled.sign_and_submit()
-        return result.to_xdr() if hasattr(result, "to_xdr") else str(result or "")
+        return submitted_tx_hash(assembled, result)

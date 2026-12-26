@@ -33,7 +33,7 @@ class Settings:
     poll_interval: float = 3.0
     start_cursor: int = 0
     soroban_start_ledger: int = 0
-    soroban_lookback_ledgers: int = 17_280
+    soroban_lookback_ledgers: int = 9_000
     soroban_max_pages: int = 100
     webhook_secret: str | None = None
     cors_origins: tuple[str, ...] = ("*",)
@@ -99,7 +99,7 @@ class Settings:
                 0, int(os.getenv("SOROBAN_START_LEDGER", "0"))
             ),
             soroban_lookback_ledgers=max(
-                1, int(os.getenv("SOROBAN_LOOKBACK_LEDGERS", "17280"))
+                1, int(os.getenv("SOROBAN_LOOKBACK_LEDGERS", "9000"))
             ),
             soroban_max_pages=max(1, int(os.getenv("SOROBAN_MAX_PAGES", "100"))),
             webhook_secret=os.getenv("MERCURY_WEBHOOK_SECRET"),

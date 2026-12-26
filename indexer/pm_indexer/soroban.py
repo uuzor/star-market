@@ -32,6 +32,22 @@ def _scval(kind: str, value: Any) -> SCVal:
     return SCVal.from_json_dict({kind: value})
 
 
+def submitted_tx_hash(assembled: Any, result: Any) -> str:
+    """Return the submitted transaction hash, not the contract return value.
+
+    ``AssembledTransaction.sign_and_submit`` returns the contract's return
+    value (an ``SCVal`` for void functions). The hash lives on the RPC response.
+    """
+    response = getattr(assembled, "get_transaction_response", None)
+    tx_hash = getattr(response, "hash", None) if response is not None else None
+    if not tx_hash:
+        send_response = getattr(assembled, "send_transaction_response", None)
+        tx_hash = getattr(send_response, "hash", None) if send_response else None
+    if tx_hash:
+        return str(tx_hash)
+    return result.to_xdr() if hasattr(result, "to_xdr") else str(result or "")
+
+
 class SorobanLedgerResolver:
     """Resolve Mercury's tx hash to the ledger and close time via Stellar RPC."""
 

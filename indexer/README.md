@@ -66,6 +66,10 @@ python -m pm_indexer reconcile --all
 
 # backfill ledger metadata for events ingested before enrichment was enabled
 python -m pm_indexer enrich --limit 100
+
+# curator/keeper: plan, then create CLOB markets and relay resolved results
+python -m pm_indexer keeper --condition-id 0x<condition-id> --dry-run
+python -m pm_indexer keeper --condition-id 0x<condition-id> --follow
 ```
 
 For production, run **one** sync writer and any number of API-only readers with
@@ -84,7 +88,7 @@ of advancing the same cursor.
 | `DATABASE_URL` | `postgresql+psycopg://...`; default SQLite file |
 | `SOROBAN_RPC_URL` | Soroban RPC for events, contract views, and enrichment |
 | `SOROBAN_START_LEDGER` | Explicit first ledger; `0` uses the lookback window |
-| `SOROBAN_LOOKBACK_LEDGERS` | Initial lookback when no ledger cursor exists |
+| `SOROBAN_LOOKBACK_LEDGERS` | Initial lookback when no ledger cursor exists; defaults to 9,000 because public RPC event windows are ~10,000 ledgers |
 | `SOROBAN_MAX_PAGES` | Max RPC pages per sync (reprocesses the last ledger on cap) |
 | `SOROBAN_PAGE_LIMIT` / `MERCURY_PAGE_LIMIT` | Events per request (max 1000) |
 | `POLL_INTERVAL_SECONDS` | Poller idle interval |
@@ -341,15 +345,32 @@ python -m pytest -q
 
 ## Live status
 
-The service is implemented and tested. The CLOB is deployed on Stellar testnet
-and the indexer was exercised against it for fractional matching. Direct
-Soroban RPC ingestion is verified live: it decoded the v4 `market_created`,
-`split`, and `trusted_relay_set` events and projected market `cdcd...` with
-`close_at=1798331137` and `refund_after=1798935937`, without a Mercury JWT.
-Mercury remains optional and unconfigured here, so Mercury webhooks remain
-unverified. A keeper `--dry-run` fetched a live Gamma market and planned
-`close_at=1798775940`, `refund_after=1799380740` without writing. A live Polygon
-relay/CTF run still needs funded keeper keys and a relay registration.
+The service is implemented and tested. CLOB v4 is deployed on Stellar testnet at
+`CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`. Direct Soroban RPC
+ingestion is verified live: it decoded the v4 `market_created`, `split`, and
+`trusted_relay_set` events, then picked up a keeper-created market on the next
+poll without a Mercury JWT. Mercury remains optional and unconfigured here, so
+Mercury webhooks remain unverified.
+
+The keeper has run against live services: it fetched a real Gamma market,
+created the matching CLOB market, and registered the condition on the Amoy
+relay. That market closes on 2026-12-28 14:00 UTC. The keeper remains in
+`--follow` mode, so it will relay the CTF result through Axelar after close and
+before the refund window. Settlement cannot be exercised earlier because the
+CLOB rejects results before `close_at`.
+
+Current live testnet wiring:
+
+| Item | Address |
+| - | - |
+| CLOB v4 | `CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM` |
+| CLOB trusted relay (`polygon-sepolia`) | `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8` |
+| Amoy relay (CLOB v4 destination) | `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8` |
+| Amoy mock CTF | `0x79e32C683087e7196aFC94283818deE4D5e5415d` |
+| Live keeper condition | `0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3` |
+
+The older relay `0x7002Bd2060C8829d659ddE0d6254293624f3855C` still points at
+the legacy `market-settlement` contract. Do not use it for CLOB v4 markets.
 
 ## Known limits
 

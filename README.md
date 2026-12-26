@@ -123,6 +123,8 @@ Network: Stellar testnet (`Test SDF Network ; September 2015`).
 | Test USDC SAC | [`CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY`](https://lab.stellar.org/r/testnet/contract/CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY) | 7 decimals; issuer = deployer |
 | `market-settlement` v2 | [`CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P`](https://lab.stellar.org/r/testnet/contract/CCQLPD7A52O7K2T2DAETLFMDMJWHV5TS6C5XORJQ4AIORIRJW2WGLW5P) | Legacy parimutuel + creator pools; unchanged |
 | `prediction-market` CLOB v4 | [`CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`](https://lab.stellar.org/r/testnet/contract/CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM) | Current ABI: refund + close-time guards |
+| Amoy result relay → CLOB v4 | [`0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8`](https://amoy.polygonscan.com/address/0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8) | Destination is CLOB v4; current trusted relay |
+| Amoy result relay → legacy | [`0x7002Bd2060C8829d659ddE0d6254293624f3855C`](https://amoy.polygonscan.com/address/0x7002Bd2060C8829d659ddE0d6254293624f3855C) | Still targets the v2 settlement contract |
 | Axelar gateway | `CB2JYOOZPHO43R57TC5PXV22QICKIDC5NKRF62BZG2J6JYFUIQPIAYY3` | External testnet dependency |
 | Axelar gas service | `CCLZOCGHHC6F6JCZHEUP53LDQHRBPPCNRYXOVFZFS3O63OGRC47CKCGV` | External testnet dependency |
 
@@ -145,6 +147,7 @@ with `close_at=1798331137` and `refund_after=1798935937`.
 | Upload refund/guard wasm | [`992de5d1…`](https://stellar.expert/explorer/testnet/tx/992de5d1cc203bf0eb5aad55c435aec93320d70b082adc444025a6c9359791c3) |
 | Deploy CLOB v4 | [`c4fd7746…`](https://stellar.expert/explorer/testnet/tx/c4fd77467e9f4ba1730089b89473c0ae42724ee6a51fbe9bed664741d2eb4511) |
 | Set trusted relay (`polygon-sepolia`, `0x7002Bd2060C8829d659ddE0d6254293624f3855C`) | [`be0cf38c…`](https://stellar.expert/explorer/testnet/tx/be0cf38ce631cc7f80efaec1a9cd08e605ae36b06e7fdf217722c955567e3098) |
+| Set trusted relay (`polygon-sepolia`, `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8`) | [`6055c082…`](https://stellar.expert/explorer/testnet/tx/6055c08257e51cd7a3e5870e5fbf38b583bda49eec719d5968eaf021beca0119) |
 | Create market | [`bd6db258…`](https://stellar.expert/explorer/testnet/tx/bd6db258cdfb6bc561529fec83a5d644f90f801b79095fc2f2cda34619439436) |
 | Split 100,000,000 stroops | [`2314464e…`](https://stellar.expert/explorer/testnet/tx/2314464e1fd034d62aabfbda06ea8f9b4898ace6b7830d12745953b2e36a945d) |
 
@@ -153,6 +156,28 @@ collateral `100000000`, YES/NO supply `100000000`. A live `create_market` with a
 60-second close lead was rejected with `Contract(22)` (`InvalidClose`). The full
 refund path is covered by the Rust tests; the live market is deliberately more
 than 24 hours from close, so it cannot be resolved in this run.
+
+### CLOB v4 relay target + live keeper (2026-12-26)
+
+The original Amoy relay still targets the legacy v2 settlement contract. Its
+destination change has a 2-day timelock, so a fresh relay was deployed with
+CLOB v4 as the immutable constructor destination. CLOB v4 then switched its
+trusted relay, which is an immediate owner call.
+
+| Step | Transaction / address |
+| - | - |
+| Deploy Amoy relay → CLOB v4 | [`0x0B08fb08…`](https://amoy.polygonscan.com/address/0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8) (tx [`7d356520…`](https://amoy.polygonscan.com/tx/7d3565201ca247ef0347f175f20c2d28c86aab20b454bad3ca6216871316e079)) |
+| CLOB `set_trusted_relay("polygon-sepolia", 0x0B08…)` | [`6055c082…`](https://stellar.expert/explorer/testnet/tx/6055c08257e51cd7a3e5870e5fbf38b583bda49eec719d5968eaf021beca0119) |
+| Mock CTF condition set (2 slots) | [`e3e6b3eb…`](https://amoy.polygonscan.com/tx/e3e6b3eb9144fe35f2aa4370097c934ea61f82fa1c3121c613581de7222f0d86) |
+| Keeper created CLOB market | [`3b81e63a…`](https://stellar.expert/explorer/testnet/tx/3b81e63a2fd7a712111d009e8e61ee921176bc64eff4479909ffab5f0243a05d) |
+| Keeper registered relay market | [`8f96bb1e…`](https://amoy.polygonscan.com/tx/8f96bb1e9dd4c1e68850a5aed6bacf6dea761f47aa7ac1988839df8239ed5d3c) |
+
+Keeper condition: `0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3`
+(real Gamma market, V1 CTF, non-neg-risk). CLOB market closes at
+`1798466400` (2026-12-28 14:00 UTC) and refunds open at `1799071200`.
+Registration on the relay is confirmed. The keeper is running in follow mode;
+it refuses to relay before close, so the first possible Axelar delivery is
+after 2026-12-28 14:00 UTC.
 
 ### v3: fractional CLOB + matcher live test (2026-12-25)
 
