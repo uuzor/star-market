@@ -175,10 +175,11 @@ def test_relays_result_after_gamma_closes(tmp_path) -> None:
     keeper.run_once([CID])  # create and register while open
     metadata.market = PolymarketMarket(
         condition_id=CID,
-        question="Resolved market",
-        outcomes=("Yes", "No"),
+        question="",
+        outcomes=(),
         end_date=VALID_END,
-        version="v1",
+        version="unknown",
+        neg_risk=True,
         active=False,
         closed=True,
     )

@@ -381,20 +381,23 @@ class Keeper:
 
     def _process(self, cid: str) -> KeeperResult:
         market = self.metadata.fetch(cid)
-        if len(market.outcomes) != 2:
-            raise KeeperSkip(f"only binary markets are supported: {market.outcomes}")
-        if market.version.startswith("v2"):
-            raise KeeperSkip("Polymarket V2/PositionManager markets are not supported")
-        if market.version == "unknown" and int(cid[-2:], 16) == 0:
-            raise KeeperSkip(
-                "cannot distinguish a V2 market from a low-byte-zero CTF market"
-            )
-        if market.neg_risk:
-            raise KeeperSkip("neg-risk markets are not supported")
-
         state = self.store.get(cid)
         now = self.clock()
         if state is None or state.close_at == 0:
+            if len(market.outcomes) != 2:
+                raise KeeperSkip(
+                    f"only binary markets are supported: {market.outcomes}"
+                )
+            if market.version.startswith("v2"):
+                raise KeeperSkip(
+                    "Polymarket V2/PositionManager markets are not supported"
+                )
+            if market.version == "unknown" and int(cid[-2:], 16) == 0:
+                raise KeeperSkip(
+                    "cannot distinguish a V2 market from a low-byte-zero CTF market"
+                )
+            if market.neg_risk:
+                raise KeeperSkip("neg-risk markets are not supported")
             # Gamma marks resolved markets inactive/closed. That must not block
             # settlement of a market the curator already created.
             if not market.active or market.closed:
