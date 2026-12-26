@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, Copy, ShieldCheck, Wallet, X } from "lucide-react";
+import { ArrowUpRight, Check, Copy, Loader2, ShieldCheck, Wallet, X } from "lucide-react";
+import { isConnected, requestAccess } from "@stellar/freighter-api";
 
 interface WalletContextValue {
   address: string | null;
@@ -14,6 +15,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [address, setAddress] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
 
   const value = useMemo(
     () => ({
@@ -27,6 +30,25 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const connectDemo = () => {
     setAddress(DEMO_ADDRESS);
     setModalOpen(false);
+  };
+
+  const connectFreighter = async () => {
+    setConnecting(true);
+    setError(null);
+    try {
+      const availability = await isConnected();
+      if (availability.error) throw new Error(availability.error.message);
+      if (!availability.isConnected) throw new Error("Freighter was not detected. Install the extension, then try again.");
+      const access = await requestAccess();
+      if (access.error) throw new Error(access.error.message);
+      if (!access.address) throw new Error("Freighter did not return an address.");
+      setAddress(access.address);
+      setModalOpen(false);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not connect to Freighter.");
+    } finally {
+      setConnecting(false);
+    }
   };
 
   const copy = async () => {
@@ -54,16 +76,16 @@ export function WalletProvider({ children }: { children: ReactNode }) {
             <span className="eyebrow">STELLAR WALLET</span>
             <h2 id="wallet-modal-title">Connect to Star Market</h2>
             <p className="modal-copy">
-              This preview uses a demo Stellar account. Wallet signing and transaction submission
-              are the next slice; no funds can move from this screen.
+              Connect Freighter to use your Stellar testnet address. Trading and pool creation are
+              still preview-only; the transaction builder is the next slice.
             </p>
             <div className="wallet-options">
-              <button className="wallet-option" onClick={connectDemo}>
+              <button className="wallet-option" onClick={connectFreighter} disabled={connecting}>
                 <span className="wallet-option__icon wallet-option__icon--blue">
-                  <Wallet size={21} />
+                  {connecting ? <Loader2 size={21} className="spin" /> : <Wallet size={21} />}
                 </span>
                 <span>
-                  <strong>Freighter</strong>
+                  <strong>{connecting ? "Waiting for Freighter…" : "Freighter"}</strong>
                   <small>Browser extension · testnet</small>
                 </span>
                 <ArrowUpRight size={17} />
@@ -79,6 +101,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
                 <ArrowUpRight size={17} />
               </button>
             </div>
+            {error && <p className="wallet-error">{error}</p>}
             <p className="modal-footnote">Stellar testnet · USDC settlement</p>
           </section>
         </div>

@@ -30,9 +30,11 @@ API is elsewhere.
 The UI runs on a curated testnet preview dataset so every market state is
 visible without an indexer backfill. The API client already reads `/markets`
 and `/markets/:id/book`; when those calls succeed, live book levels replace the
-preview order book. Wallet connection is explicitly a demo/read-only flow: the
-trade ticket does not sign or submit a Stellar transaction yet. That transaction
-builder is the next slice, followed by real pool event projections.
+preview order book. Freighter connection reads a real Stellar testnet address
+through the official extension API, and a demo/read-only account remains
+available. The trade ticket does not sign or submit a Stellar transaction yet;
+that transaction builder is the next slice, followed by real pool event
+projections.
 
 The frontend is intentionally not a generic Polymarket clone. The differentiated
 flow is creator-hosted pools: one market, one shared pot, one invite link.

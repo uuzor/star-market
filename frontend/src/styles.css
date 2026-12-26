@@ -665,6 +665,10 @@ h1, h2, h3, p { margin: 0; }
 .wallet-option strong { display: block; font-size: 11px; }
 .wallet-option small { display: block; margin-top: 2px; color: var(--muted); font-size: 9px; }
 .wallet-option > svg { color: var(--muted); }
+.wallet-error { margin-top: 11px; padding: 8px 10px; border-radius: 7px; background: var(--no-soft); color: #a33d28; font-size: 9px; line-height: 1.45; }
+.wallet-option:disabled { opacity: .65; cursor: wait; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .modal-footnote { margin-top: 16px; color: var(--muted-light); font-size: 9px; text-align: center; }
 .wallet-toast { position: fixed; right: 22px; bottom: 22px; z-index: 90; display: flex; align-items: center; gap: 7px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--yes); box-shadow: var(--shadow); font-family: var(--font-mono); font-size: 9px; }
 .wallet-toast span { color: var(--ink); }
