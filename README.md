@@ -38,6 +38,9 @@ indexer/                              event indexer + order-book API
   pm_indexer/                         XDR decoder, projections, FastAPI, CLI
   tests/                              50 tests (decode, RPC events, projections, API, reconciler, lock, ledger, matcher)
   README.md                           setup, API, webhook, limits
+frontend/                             React + Vite prediction-market client
+  src/pages/                          discovery, market detail, creator pools
+  README.md                           design notes, routes, preview limits
 docs/relay.md                         design, verified addresses, testnet runbook, risks
 docs/audit.md                         review: fund-loss findings, fixes, residual risks
 docs/roadmap.md                       phases, off-chain services, decisions
@@ -96,6 +99,11 @@ forge test
 # Stellar side (needs Rust 1.84+ and rustup target: wasm32v1-none)
 cd stellar && cargo test
 cargo build --release --target wasm32v1-none
+
+# Frontend (Vite dev server on port 12000)
+cd frontend
+npm install
+npm run dev
 ```
 
 Deployment and the full testnet walkthrough are in [docs/relay.md](docs/relay.md).
