@@ -1,0 +1,29 @@
+# Foundry
+out/
+cache/
+broadcast/
+lib/forge-std/
+
+# Rust / Soroban
+target/
+stellar/target/
+test_snapshots/
+
+# Python indexer
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/*.tsbuildinfo
+
+# Editor / OS
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
