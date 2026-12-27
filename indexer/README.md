@@ -421,10 +421,12 @@ Current live testnet wiring:
 | CLOB trusted relay (`polygon-sepolia`) | `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
 | Amoy relay (still v6 destination) | `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
 | Amoy mock CTF | `0x79e32C683087e7196aFC94283818deE4D5e5415d` |
-| Live keeper condition | `0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3` |
+| v6 keeper condition (legacy) | `0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3` |
 
 The existing Amoy relay still targets v6. v7 trusts the same relay key, but
-Axelar settlement for v7 requires a new relay or a destination cutover.
+Axelar settlement for v7 requires a new relay or a destination cutover. No v7
+Gamma condition is registered in the local keeper config yet; the smoke market
+above is the only v7 market.
 
 The older relays `0x7002Bd2060C8829d659ddE0d6254293624f3855C`,
 `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8`, and
