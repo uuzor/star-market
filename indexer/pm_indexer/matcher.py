@@ -111,14 +111,14 @@ class OrderBookMatcher:
         sells_no = [o for o in orders if o.outcome == 1 and o.side == SIDE_SELL]
 
         for yes, no in ((a, b) for a in buys_yes for b in buys_no):
-            if yes.owner != no.owner and yes.price + no.price == PRICE_SCALE:
+            if yes.owner != no.owner and yes.price + no.price >= PRICE_SCALE:
                 amount = min(yes.remaining, no.remaining)
                 if amount > 0:
                     candidates.append(
                         MatchIntent("mint", market_id, (yes.order_id, no.order_id), amount)
                     )
         for yes, no in ((a, b) for a in sells_yes for b in sells_no):
-            if yes.owner != no.owner and yes.price + no.price == PRICE_SCALE:
+            if yes.owner != no.owner and yes.price + no.price <= PRICE_SCALE:
                 amount = min(yes.remaining, no.remaining)
                 if amount > 0:
                     candidates.append(

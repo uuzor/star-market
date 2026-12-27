@@ -827,8 +827,9 @@ impl PredictionMarket {
         Ok(())
     }
 
-    /// Buy one order in every outcome at prices that sum to exactly 1 USDC.
+    /// Buy one order in every outcome at prices that sum to at least 1 USDC.
     /// The caller supplies order ids in outcome order: ids[0] is outcome 0.
+    /// Buyers pay pro-rata; any excess escrow is refunded as price improvement.
     pub fn match_complete_set_buy(
         env: &Env,
         market_id: BytesN<32>,
@@ -873,31 +874,28 @@ impl PredictionMarket {
             orders.push_back(order);
             i += 1;
         }
-        if price_sum != PRICE_SCALE {
+        if price_sum < PRICE_SCALE {
             return Err(ContractError::PriceMismatch);
         }
 
-        // Split the 1 USDC complete-set value across the legs. Floors are used
-        // for every leg except the last, which absorbs the rounding remainder.
-        let mut costs: Vec<i128> = Vec::new(env);
-        let mut paid = 0i128;
+        // Distribute the 1 USDC complete-set value across the legs. When the
+        // bids sum above 1 USDC, every buyer pays a pro-rata discount and
+        // keeps the rest of its escrow.
+        let mut prices = Vec::new(env);
         i = 0;
         while i < market.outcome_count {
             let order = orders.get(i).ok_or(ContractError::OrderNotFound)?;
-            let cost = if i == market.outcome_count - 1 {
-                sub(amount, paid)?
-            } else {
-                let value = mul_div(order.price, amount, SHARE)?;
-                if value <= 0 {
-                    return Err(ContractError::InvalidAmount);
-                }
-                paid = add(paid, value)?;
-                value
-            };
+            prices.push_back(order.price);
+            i += 1;
+        }
+        let costs = allocate_pro_rata(env, &prices, amount, price_sum)?;
+        i = 0;
+        while i < market.outcome_count {
+            let order = orders.get(i).ok_or(ContractError::OrderNotFound)?;
+            let cost = costs.get(i).ok_or(ContractError::InvalidAmount)?;
             if cost > order.escrow {
                 return Err(ContractError::Overfill);
             }
-            costs.push_back(cost);
             i += 1;
         }
 
@@ -940,7 +938,8 @@ impl PredictionMarket {
         Ok(())
     }
 
-    /// Sell one order in every outcome at prices that sum to exactly 1 USDC.
+    /// Sell one order in every outcome at prices that sum to at most 1 USDC.
+    /// Sellers receive pro-rata; the merge premium is shared proportionally.
     pub fn match_complete_set_sell(
         env: &Env,
         market_id: BytesN<32>,
@@ -985,24 +984,24 @@ impl PredictionMarket {
             orders.push_back(order);
             i += 1;
         }
-        if price_sum != PRICE_SCALE {
+        if price_sum > PRICE_SCALE {
             return Err(ContractError::PriceMismatch);
         }
 
-        let mut paid = 0i128;
+        // When asks sum below 1 USDC, merging a complete set produces more
+        // than the orders ask for. Every seller receives a pro-rata premium.
+        let mut prices = Vec::new(env);
+        i = 0;
+        while i < market.outcome_count {
+            let order = orders.get(i).ok_or(ContractError::OrderNotFound)?;
+            prices.push_back(order.price);
+            i += 1;
+        }
+        let payments = allocate_pro_rata(env, &prices, amount, price_sum)?;
         i = 0;
         while i < market.outcome_count {
             let mut order = orders.get(i).ok_or(ContractError::OrderNotFound)?;
-            let payment = if i == market.outcome_count - 1 {
-                sub(amount, paid)?
-            } else {
-                let payment = mul_div(order.price, amount, SHARE)?;
-                if payment <= 0 {
-                    return Err(ContractError::InvalidAmount);
-                }
-                paid = add(paid, payment)?;
-                payment
-            };
+            let payment = payments.get(i).ok_or(ContractError::InvalidAmount)?;
             debit(env, &market_id, i, &env.current_contract_address(), amount)?;
             let supply = sub(supply_at(&market, i)?, amount)?;
             set_supply(&mut market, i, supply)?;
@@ -1445,6 +1444,70 @@ fn buy_cost(price: i128, amount: i128) -> Result<i128, ContractError> {
         return Err(ContractError::InvalidAmount);
     }
     Ok(cost)
+}
+
+/// Split `amount` across prices proportionally to `prices`.
+///
+/// All legs get their floor share first. The few leftover stroops go to the
+/// largest fractional remainders, so the result always sums to exactly
+/// `amount` without exceeding any leg's pro-rata ceiling.
+fn allocate_pro_rata(
+    env: &Env,
+    prices: &Vec<i128>,
+    amount: i128,
+    denominator: i128,
+) -> Result<Vec<i128>, ContractError> {
+    if denominator <= 0 {
+        return Err(ContractError::InvalidAmount);
+    }
+    let count = prices.len();
+    if count == 0 {
+        return Err(ContractError::IncompatibleOrders);
+    }
+
+    let mut shares = Vec::new(env);
+    let mut remainders = Vec::new(env);
+    let mut allocated = 0i128;
+    let mut i = 0u32;
+    while i < count {
+        let price = prices.get(i).ok_or(ContractError::InvalidAmount)?;
+        let product = price.checked_mul(amount).ok_or(ContractError::Overflow)?;
+        let share = product
+            .checked_div(denominator)
+            .ok_or(ContractError::InvalidAmount)?;
+        let remainder = product
+            .checked_rem(denominator)
+            .ok_or(ContractError::InvalidAmount)?;
+        shares.push_back(share);
+        remainders.push_back(remainder);
+        allocated = add(allocated, share)?;
+        i += 1;
+    }
+
+    let mut leftover = sub(amount, allocated)?;
+    while leftover > 0 {
+        let mut best = 0u32;
+        let mut best_remainder = -1i128;
+        i = 0;
+        while i < count {
+            let remainder = remainders.get(i).ok_or(ContractError::InvalidAmount)?;
+            if remainder >= best_remainder {
+                best = i;
+                best_remainder = remainder;
+            }
+            i += 1;
+        }
+        if best_remainder <= 0 {
+            return Err(ContractError::InvalidAmount);
+        }
+        shares.set(
+            best,
+            add(shares.get(best).ok_or(ContractError::InvalidAmount)?, 1)?,
+        );
+        remainders.set(best, 0);
+        leftover = sub(leftover, 1)?;
+    }
+    Ok(shares)
 }
 
 fn require_outcome(outcome: u32, outcome_count: u32) -> Result<(), ContractError> {

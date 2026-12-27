@@ -86,14 +86,17 @@ the owner cancels and then redeems.
 
 - Before resolution: `yes_supply == no_supply == collateral`.
 - Contract USDC = `collateral` + remaining buy escrow. Buy escrow rounds up;
-  execution costs round down, and the excess returns to the buyer.
+  execution costs are allocated pro-rata within that escrow, and the excess
+  returns to the buyer.
 - An order's escrow always covers its remaining amount.
 - Split/merge, complete-set mint/merge and transfers preserve supply/collateral.
 - Redeem and refund burn balances before paying and cannot be repeated.
 - Refund payouts sum to at most collateral; a complete set returns exactly
   1 USDC. Once `refund_after` passes, resolution is rejected, so a market
   cannot both refund and pay winners.
-- Matching cannot move funds outside the signed (placed) order terms.
+- Crossing complete sets settle pro-rata: buys with prices summing at least 1
+  pay at most their limit; sells with prices summing at most 1 receive at least
+  their floor. Rounding is distributed by largest remainder.
 
 ## Deliberate MVP limits
 
@@ -131,7 +134,7 @@ After deploy:
 
 ## Tests
 
-`cd stellar && cargo test -p prediction-market` — 38 tests covering split/merge,
+`cd stellar && cargo test -p prediction-market` — 48 tests covering split/merge,
 order escrow/cancel, same-outcome match, complete-set mint/merge, partial fills,
 close/trading halt, pause, resolve, redeem, void, transfer, failure paths, the
 close/end/refund windows, N-outcome accounting, and the Axelar execute path

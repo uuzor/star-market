@@ -71,6 +71,62 @@ def test_plans_complete_set_merge(ingestor: Ingestor) -> None:
     assert intent.contract_fn == "match_sell_orders"
 
 
+def test_plans_complete_set_mint_above_one(ingestor: Ingestor) -> None:
+    _seed(
+        ingestor,
+        [
+            market_created(1),
+            place(2, 1, ALICE, 0, 0, P60),
+            place(3, 2, BOB, 1, 0, P50),
+        ],
+    )
+
+    intent = OrderBookMatcher(ingestor.sessions).plan_market(MARKET_ID)
+    assert intent == MatchIntent("mint", MARKET_ID, (1, 2), 10 * SHARE)
+
+
+def test_plans_complete_set_merge_below_one(ingestor: Ingestor) -> None:
+    _seed(
+        ingestor,
+        [
+            market_created(1),
+            split(2, ALICE),
+            split(3, BOB),
+            place(4, 1, ALICE, 0, 1, P40),
+            place(5, 2, BOB, 1, 1, P50),
+        ],
+    )
+
+    intent = OrderBookMatcher(ingestor.sessions).plan_market(MARKET_ID)
+    assert intent == MatchIntent("merge", MARKET_ID, (1, 2), 10 * SHARE)
+
+
+def test_skips_non_crossing_complete_set_buy(ingestor: Ingestor) -> None:
+    _seed(
+        ingestor,
+        [
+            market_created(1),
+            place(2, 1, ALICE, 0, 0, P50),
+            place(3, 2, BOB, 1, 0, P40),
+        ],
+    )
+    assert OrderBookMatcher(ingestor.sessions).plan_market(MARKET_ID) is None
+
+
+def test_skips_non_crossing_complete_set_sell(ingestor: Ingestor) -> None:
+    _seed(
+        ingestor,
+        [
+            market_created(1),
+            split(2, ALICE),
+            split(3, BOB),
+            place(4, 1, ALICE, 0, 1, P60),
+            place(5, 2, BOB, 1, 1, P50),
+        ],
+    )
+    assert OrderBookMatcher(ingestor.sessions).plan_market(MARKET_ID) is None
+
+
 def test_skips_self_trade_and_closed_market(ingestor: Ingestor) -> None:
     _seed(
         ingestor,

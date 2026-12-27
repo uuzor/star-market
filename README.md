@@ -60,11 +60,13 @@ docs/cctp-deposit.md                  CCTP route, official-USDC migration, depos
 - Split 1 USDC into one share per outcome, merge one of each back.
 - Escrowed limit orders; buy escrows USDC, sell escrows shares.
 - Anyone can match; there is no designated market maker and no operator key.
-- Buy one order per outcome at prices summing to 1 mints a complete set; sell
-  one order per outcome at prices summing to 1 merges. The frontend submits
+- Buy one order per outcome at prices summing to at least 1 mints a complete
+  set; sell one order per outcome at prices summing to at most 1 merges. The
+  contract settles the crossing set pro-rata, so buyers pay at most their limits
+  and sellers receive at least their floors. The frontend submits
   `match_complete_set_buy` / `match_complete_set_sell` when a new order plus
-  resting same-side orders on the other outcomes form such a set; the optional
-  matcher covers the binary case.
+  resting same-side orders on the other outcomes cross; the optional matcher
+  covers the binary case.
 - Trading stops at `close_at`; the resolver or Axelar sets the outcome; holders redeem.
 - Axelar path: `execute` validates the gateway message and trusted relay, decodes
   the 43-byte Polymarket result, and resolves after `end_time`. Manual resolver stays.

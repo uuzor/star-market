@@ -298,6 +298,204 @@ fn test_sell_sell_merges_complete_set() {
 }
 
 #[test]
+fn test_crossing_buy_complete_set_pays_pro_rata() {
+    let h = setup();
+    let id = market_id(&h.env, 40);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+
+    let yes = h.place(&h.alice, &id, OUTCOME_YES, SIDE_BUY, P60, 10 * SHARE);
+    let no = h.place(&h.bob, &id, OUTCOME_NO, SIDE_BUY, P50, 10 * SHARE);
+    h.client.match_buy_orders(&yes, &no, &(10 * SHARE));
+
+    assert_eq!(h.position(&id, OUTCOME_YES, &h.alice), 10 * SHARE);
+    assert_eq!(h.position(&id, OUTCOME_NO, &h.bob), 10 * SHARE);
+    let m = h.client.market(&id).unwrap();
+    assert_eq!(m.collateral, 10 * SHARE);
+    assert_eq!(supply(&m, 0), 10 * SHARE);
+    assert_eq!(supply(&m, 1), 10 * SHARE);
+    assert_eq!(h.contract_usdc(), 10 * SHARE);
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 54_545_455);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 45_454_545);
+    assert_eq!(h.client.order(&yes).unwrap().escrow, 0);
+    assert_eq!(h.client.order(&no).unwrap().escrow, 0);
+    assert!(!h.client.order(&yes).unwrap().active);
+    assert!(!h.client.order(&no).unwrap().active);
+}
+
+#[test]
+fn test_crossing_buy_complete_set_rejects_below_one() {
+    let h = setup();
+    let id = market_id(&h.env, 41);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+
+    let yes = h.place(&h.alice, &id, OUTCOME_YES, SIDE_BUY, P50, 10 * SHARE);
+    let no = h.place(&h.bob, &id, OUTCOME_NO, SIDE_BUY, P40, 10 * SHARE);
+    assert_err!(
+        h.client.try_match_buy_orders(&yes, &no, &(10 * SHARE)),
+        ContractError::PriceMismatch
+    );
+}
+
+#[test]
+fn test_crossing_sell_complete_set_pays_pro_rata_premium() {
+    let h = setup();
+    let id = market_id(&h.env, 42);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    h.split(&h.alice, &id, 10 * SHARE);
+    h.split(&h.bob, &id, 10 * SHARE);
+
+    let yes = h.place(&h.alice, &id, OUTCOME_YES, SIDE_SELL, P40, 10 * SHARE);
+    let no = h.place(&h.bob, &id, OUTCOME_NO, SIDE_SELL, P50, 10 * SHARE);
+    h.client.match_sell_orders(&yes, &no, &(10 * SHARE));
+
+    let m = h.client.market(&id).unwrap();
+    assert_eq!(m.collateral, 10 * SHARE);
+    assert_eq!(supply(&m, 0), 10 * SHARE);
+    assert_eq!(supply(&m, 1), 10 * SHARE);
+    assert_eq!(h.contract_usdc(), 10 * SHARE);
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 55_555_556);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 44_444_444);
+    assert_eq!(h.position(&id, OUTCOME_NO, &h.alice), 10 * SHARE);
+    assert_eq!(h.position(&id, OUTCOME_YES, &h.bob), 10 * SHARE);
+    assert_eq!(h.client.order(&yes).unwrap().escrow, 0);
+    assert_eq!(h.client.order(&no).unwrap().escrow, 0);
+}
+
+#[test]
+fn test_crossing_sell_complete_set_rejects_above_one() {
+    let h = setup();
+    let id = market_id(&h.env, 43);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    h.split(&h.alice, &id, 10 * SHARE);
+    h.split(&h.bob, &id, 10 * SHARE);
+
+    let yes = h.place(&h.alice, &id, OUTCOME_YES, SIDE_SELL, P60, 10 * SHARE);
+    let no = h.place(&h.bob, &id, OUTCOME_NO, SIDE_SELL, P50, 10 * SHARE);
+    assert_err!(
+        h.client.try_match_sell_orders(&yes, &no, &(10 * SHARE)),
+        ContractError::PriceMismatch
+    );
+}
+
+#[test]
+fn test_exact_fifty_fifty_complete_set_still_works() {
+    let h = setup();
+    let id = market_id(&h.env, 44);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+
+    let yes = h.place(&h.alice, &id, OUTCOME_YES, SIDE_BUY, P50, 10 * SHARE);
+    let no = h.place(&h.bob, &id, OUTCOME_NO, SIDE_BUY, P50, 10 * SHARE);
+    h.client.match_buy_orders(&yes, &no, &(10 * SHARE));
+
+    let m = h.client.market(&id).unwrap();
+    assert_eq!(m.collateral, 10 * SHARE);
+    assert_eq!(h.contract_usdc(), 10 * SHARE);
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 5 * SHARE);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 5 * SHARE);
+}
+
+#[test]
+fn test_exact_fifty_fifty_complete_set_sell_still_works() {
+    let h = setup();
+    let id = market_id(&h.env, 49);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    h.split(&h.alice, &id, 10 * SHARE);
+    h.split(&h.bob, &id, 10 * SHARE);
+
+    let yes = h.place(&h.alice, &id, OUTCOME_YES, SIDE_SELL, P50, 10 * SHARE);
+    let no = h.place(&h.bob, &id, OUTCOME_NO, SIDE_SELL, P50, 10 * SHARE);
+    h.client.match_sell_orders(&yes, &no, &(10 * SHARE));
+
+    let m = h.client.market(&id).unwrap();
+    assert_eq!(m.collateral, 10 * SHARE);
+    assert_eq!(supply(&m, 0), 10 * SHARE);
+    assert_eq!(supply(&m, 1), 10 * SHARE);
+    assert_eq!(h.contract_usdc(), 10 * SHARE);
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 5 * SHARE);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 5 * SHARE);
+    assert_eq!(h.position(&id, OUTCOME_NO, &h.alice), 10 * SHARE);
+    assert_eq!(h.position(&id, OUTCOME_YES, &h.bob), 10 * SHARE);
+}
+
+#[test]
+fn test_multi_outcome_crossing_buy_complete_set() {
+    let h = setup();
+    let id = market_id(&h.env, 45);
+    let carol = Address::generate(&h.env);
+    h.create_n(&id, 3);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    h.fund(&carol, FUND);
+
+    let o0 = h.place(&h.alice, &id, 0, SIDE_BUY, 3_000_000, 10 * SHARE);
+    let o1 = h.place(&h.bob, &id, 1, SIDE_BUY, 3_000_000, 10 * SHARE);
+    let o2 = h.place(&carol, &id, 2, SIDE_BUY, 5_000_000, 10 * SHARE);
+    let mut ids = Vec::new(&h.env);
+    ids.push_back(o0);
+    ids.push_back(o1);
+    ids.push_back(o2);
+    h.client.match_complete_set_buy(&id, &ids, &(10 * SHARE));
+
+    let m = h.client.market(&id).unwrap();
+    assert_eq!(m.collateral, 10 * SHARE);
+    assert_eq!(supply(&m, 0), 10 * SHARE);
+    assert_eq!(supply(&m, 1), 10 * SHARE);
+    assert_eq!(supply(&m, 2), 10 * SHARE);
+    assert_eq!(h.contract_usdc(), 10 * SHARE);
+    assert_eq!(h.position(&id, 0, &h.alice), 10 * SHARE);
+    assert_eq!(h.position(&id, 1, &h.bob), 10 * SHARE);
+    assert_eq!(h.position(&id, 2, &carol), 10 * SHARE);
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 27_272_727);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 27_272_727);
+    assert_eq!(h.usdc_balance(&carol), FUND - 45_454_546);
+}
+
+#[test]
+fn test_multi_outcome_crossing_sell_complete_set() {
+    let h = setup();
+    let id = market_id(&h.env, 46);
+    let carol = Address::generate(&h.env);
+    h.create_n(&id, 3);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    h.fund(&carol, FUND);
+    h.split(&h.alice, &id, 10 * SHARE);
+    h.split(&h.bob, &id, 10 * SHARE);
+    h.split(&carol, &id, 10 * SHARE);
+
+    let o0 = h.place(&h.alice, &id, 0, SIDE_SELL, 3_000_000, 10 * SHARE);
+    let o1 = h.place(&h.bob, &id, 1, SIDE_SELL, 3_000_000, 10 * SHARE);
+    let o2 = h.place(&carol, &id, 2, SIDE_SELL, 3_000_000, 10 * SHARE);
+    let mut ids = Vec::new(&h.env);
+    ids.push_back(o0);
+    ids.push_back(o1);
+    ids.push_back(o2);
+    h.client.match_complete_set_sell(&id, &ids, &(10 * SHARE));
+
+    let m = h.client.market(&id).unwrap();
+    assert_eq!(m.collateral, 20 * SHARE);
+    assert_eq!(supply(&m, 0), 20 * SHARE);
+    assert_eq!(supply(&m, 1), 20 * SHARE);
+    assert_eq!(supply(&m, 2), 20 * SHARE);
+    assert_eq!(h.contract_usdc(), 20 * SHARE);
+    assert_eq!(h.usdc_balance(&h.alice), FUND - 66_666_667);
+    assert_eq!(h.usdc_balance(&h.bob), FUND - 66_666_667);
+    assert_eq!(h.usdc_balance(&carol), FUND - 66_666_666);
+}
+
+#[test]
 fn test_close_blocks_trading_but_allows_cancel_and_merge() {
     let h = setup();
     let id = market_id(&h.env, 7);
@@ -981,6 +1179,57 @@ fn test_multi_outcome_complete_set_sell() {
     assert_eq!(h.position(&id, 0, &h.alice), 0);
     assert_eq!(h.position(&id, 1, &h.bob), 0);
     assert_eq!(h.position(&id, 2, &carol), 0);
+}
+
+#[test]
+fn test_multi_outcome_crossing_buy_rejects_below_one() {
+    let h = setup();
+    let id = market_id(&h.env, 47);
+    let carol = Address::generate(&h.env);
+    h.create_n(&id, 3);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    h.fund(&carol, FUND);
+
+    let o0 = h.place(&h.alice, &id, 0, SIDE_BUY, 3_000_000, 10 * SHARE);
+    let o1 = h.place(&h.bob, &id, 1, SIDE_BUY, 3_000_000, 10 * SHARE);
+    let o2 = h.place(&carol, &id, 2, SIDE_BUY, 3_000_000, 10 * SHARE);
+    let mut ids = Vec::new(&h.env);
+    ids.push_back(o0);
+    ids.push_back(o1);
+    ids.push_back(o2);
+    assert_err!(
+        h.client
+            .try_match_complete_set_buy(&id, &ids, &(10 * SHARE)),
+        ContractError::PriceMismatch
+    );
+}
+
+#[test]
+fn test_multi_outcome_crossing_sell_rejects_above_one() {
+    let h = setup();
+    let id = market_id(&h.env, 48);
+    let carol = Address::generate(&h.env);
+    h.create_n(&id, 3);
+    h.fund(&h.alice, FUND);
+    h.fund(&h.bob, FUND);
+    h.fund(&carol, FUND);
+    h.split(&h.alice, &id, 10 * SHARE);
+    h.split(&h.bob, &id, 10 * SHARE);
+    h.split(&carol, &id, 10 * SHARE);
+
+    let o0 = h.place(&h.alice, &id, 0, SIDE_SELL, 3_000_000, 10 * SHARE);
+    let o1 = h.place(&h.bob, &id, 1, SIDE_SELL, 3_000_000, 10 * SHARE);
+    let o2 = h.place(&carol, &id, 2, SIDE_SELL, 5_000_000, 10 * SHARE);
+    let mut ids = Vec::new(&h.env);
+    ids.push_back(o0);
+    ids.push_back(o1);
+    ids.push_back(o2);
+    assert_err!(
+        h.client
+            .try_match_complete_set_sell(&id, &ids, &(10 * SHARE)),
+        ContractError::PriceMismatch
+    );
 }
 
 #[test]
