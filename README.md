@@ -63,8 +63,8 @@ docs/cctp-deposit.md                  CCTP route, official-USDC migration, depos
 - Buy one order per outcome at prices summing to 1 mints a complete set; sell
   one order per outcome at prices summing to 1 merges. The frontend submits
   `match_complete_set_buy` / `match_complete_set_sell` when a new order plus
-  resting opposite-side orders form such a set; the optional matcher covers the
-  binary case.
+  resting same-side orders on the other outcomes form such a set; the optional
+  matcher covers the binary case.
 - Trading stops at `close_at`; the resolver or Axelar sets the outcome; holders redeem.
 - Axelar path: `execute` validates the gateway message and trusted relay, decodes
   the 43-byte Polymarket result, and resolves after `end_time`. Manual resolver stays.
