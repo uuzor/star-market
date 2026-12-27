@@ -27,3 +27,7 @@ frontend/*.tsbuildinfo
 .env
 .env.*
 !.env.example
+.vercel
+.env*
+.agents_tmp/
+polymarket-clone/
