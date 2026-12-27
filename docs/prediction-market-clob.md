@@ -4,10 +4,13 @@ Status: main-market foundation implemented in
 `stellar/contracts/prediction-market`. No creator fees, no designated market
 maker, no AMM, and an optional off-chain matcher.
 
-Live testnet deployment (2026-12-26): current CLOB
-`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR`, collateralized in
-Circle's official testnet USDC SAC
-`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`. The previous CLOB
+Live testnet deployment (2026-12-27): current CLOB
+`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA` (v7,
+crossing/pro-rata complete sets), collateralized in Circle's official testnet
+USDC SAC
+`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`. The previous v6 CLOB
+`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR` remains deployed
+for old markets. The v5 CLOB
 `CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4`, the v4 CLOB
 `CDU2OJQMXWV3PG52AIWA25RURWM7AAMDLFXMTQCIPZZLS2AJ25XCFYIM`, and custom test
 USDC are historical. See the root README for deployment and the full

@@ -395,12 +395,13 @@ python -m pytest -q
 
 ## Live status
 
-The service is implemented and tested. CLOB v6 is deployed on Stellar testnet at
-`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR` with Circle's official
-testnet USDC as collateral. Direct Soroban RPC ingestion is verified live: it
-decoded the v6 `market_created` and `trusted_relay_set` events without a Mercury
-JWT. The older v4 and v5 contracts remain historical. Mercury remains optional
-and unconfigured here, so Mercury webhooks remain unverified.
+The service is implemented and tested. CLOB v7 is deployed on Stellar testnet at
+`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA` with Circle's official
+testnet USDC as collateral. The v6 CLOB remains deployed for old markets. Direct
+Soroban RPC ingestion is verified live: it decoded the v7 `market_created`,
+`split`, `merge`, and `trusted_relay_set` events without a Mercury JWT. The older
+v4, v5, and v6 contracts remain historical. Mercury remains optional and
+unconfigured here, so Mercury webhooks remain unverified.
 
 The earlier v4 keeper run fetched a real Gamma market, created the matching
 CLOB market, and registered the condition on the Amoy relay. For the v6
@@ -416,16 +417,19 @@ Current live testnet wiring:
 
 | Item | Address |
 | - | - |
-| CLOB v6 | `CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR` |
+| CLOB v7 | `CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA` |
 | CLOB trusted relay (`polygon-sepolia`) | `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
-| Amoy relay (CLOB v6 destination) | `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
+| Amoy relay (still v6 destination) | `0xb1D720C25D9f16F184f936e1EF107343b72673AD` |
 | Amoy mock CTF | `0x79e32C683087e7196aFC94283818deE4D5e5415d` |
 | Live keeper condition | `0x010959a0dc02a26610038d024375095c9d5c9b6e5727333f2eb57020263007b3` |
+
+The existing Amoy relay still targets v6. v7 trusts the same relay key, but
+Axelar settlement for v7 requires a new relay or a destination cutover.
 
 The older relays `0x7002Bd2060C8829d659ddE0d6254293624f3855C`,
 `0x0B08fb089cC8FE3deFd7A69df2DCd5c14FE8B7E8`, and
 `0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428` target the legacy settlement and
-earlier CLOBs. Do not use them for CLOB v6 markets.
+earlier CLOBs. Do not use them for CLOB v7 markets.
 
 ## Known limits
 

@@ -13,7 +13,7 @@ import { getNetworkDetails, signTransaction } from "@stellar/freighter-api";
 import { assertTestnet, SOROBAN_RPC_URL, STELLAR_NETWORK_PASSPHRASE } from "./stellar";
 
 export const CLOB_CONTRACT_ID =
-  import.meta.env.VITE_CLOB_CONTRACT_ID || "CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR";
+  import.meta.env.VITE_CLOB_CONTRACT_ID || "CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA";
 
 export const SIDE_BUY = 0;
 export const SIDE_SELL = 1;

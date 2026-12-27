@@ -106,9 +106,9 @@ the trust key was stored as `Polygon-Sepolia` while Axelar sends `polygon-sepoli
 Fixed by registering the lowercase chain key; no contract change needed.
 
 
-### v5: current CLOB v6 relay (2026-12-26)
+### v5: CLOB v6 relay (legacy destination, 2026-12-26)
 
-A fresh relay targets the current CLOB. The relay reads the mock CTF on Amoy,
+This relay targets CLOB v6. The relay reads the mock CTF on Amoy,
 pays Axelar gas, and sends a 43-byte result payload to Stellar. The Stellar
 gateway approved the message; execution is time-gated until the test market's
 `end_time`, so no execution event is present yet.
@@ -128,6 +128,10 @@ A result relay transaction
 [`0xab09552e…`](https://amoy.polygonscan.com/tx/0xab09552ed7a4664336a0501bee7b3a7c686e2c6232a97e84c6afa71badaddc4b)
 produced Axelar message `0xab09552e…-3`, which the Stellar gateway approved at
 ledger 6459291. Its execution is time-gated until the market's `end_time`.
+
+CLOB v7 (`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA`) uses
+the same trusted relay key, but this relay still points at v6. v7 settlement
+needs a relay destination cutover or a new relay.
 
 ### Gas payment and gateway call must be atomic
 

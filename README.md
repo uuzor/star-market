@@ -154,8 +154,9 @@ Network: Stellar testnet (`Test SDF Network ; September 2015`).
 | Contract | Address | Notes |
 | - | - | - |
 | Official testnet USDC SAC | [`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`](https://lab.stellar.org/r/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA) | Current quote asset; Circle-issued, 7 decimals |
-| `prediction-market` CLOB v6 | [`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR`](https://lab.stellar.org/r/testnet/contract/CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR) | Current CLOB; official USDC collateral; 2–32 outcomes |
-| Amoy result relay → CLOB v6 | [`0xb1D720C25D9f16F184f936e1EF107343b72673AD`](https://amoy.polygonscan.com/address/0xb1D720C25D9f16F184f936e1EF107343b72673AD) | Current trusted relay |
+| `prediction-market` CLOB v7 | [`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA`](https://lab.stellar.org/r/testnet/contract/CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA) | Current CLOB; crossing/pro-rata complete sets; official USDC; 2–32 outcomes |
+| `prediction-market` CLOB v6 (legacy) | [`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR`](https://lab.stellar.org/r/testnet/contract/CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR) | Historical exact-complement CLOB; old markets only |
+| Amoy result relay → CLOB v6 (legacy destination) | [`0xb1D720C25D9f16F184f936e1EF107343b72673AD`](https://amoy.polygonscan.com/address/0xb1D720C25D9f16F184f936e1EF107343b72673AD) | Current relay; v7 trusts it, but the destination cutover is pending |
 | `prediction-market` CLOB v5 (legacy) | [`CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4`](https://lab.stellar.org/r/testnet/contract/CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4) | Historical; official USDC collateral |
 | Amoy result relay → CLOB v5 (legacy) | [`0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428`](https://amoy.polygonscan.com/address/0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428) | Historical |
 | Test USDC SAC (legacy) | [`CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY`](https://lab.stellar.org/r/testnet/contract/CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY) | Historical custom asset; issuer = deployer |
@@ -164,13 +165,32 @@ Network: Stellar testnet (`Test SDF Network ; September 2015`).
 | Axelar gateway | `CB2JYOOZPHO43R57TC5PXV22QICKIDC5NKRF62BZG2J6JYFUIQPIAYY3` | External testnet dependency |
 | Axelar gas service | `CCLZOCGHHC6F6JCZHEUP53LDQHRBPPCNRYXOVFZFS3O63OGRC47CKCGV` | External testnet dependency |
 
-The current CLOB is collateralized in Circle's official testnet USDC. Users need
-an official USDC trustline before they can receive, split, or trade. The v4 CLOB
-and custom test USDC below are kept as historical deployments.
+The v7 CLOB is collateralized in Circle's official testnet USDC. Users need
+an official USDC trustline before they can receive, split, or trade. The v4 and
+v6 CLOBs and custom test USDC below are kept as historical deployments.
 
-### CLOB v6: current relay and settlement test (2026-12-26)
+### CLOB v7: crossing/pro-rata complete sets (2026-12-27)
 
-CLOB v6 keeps the same official-USDC collateral and adds the current
+CLOB v7 adds pro-rata settlement for crossing complete sets. It keeps official
+USDC, the same owner/resolver/gateway, and trusts the existing Amoy relay for
+`polygon-sepolia`. The Amoy relay still points at v6, so v7 markets will not
+receive Axelar results until a relay destination cutover or a new relay.
+
+| Step | Transaction / address |
+| - | - |
+| CLOB v7 | [`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA`](https://lab.stellar.org/r/testnet/contract/CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA) |
+| Wasm hash | `4486a02b5877b898f3277701a96f3bfd8abad9a5e7a816f241975228069ca571` |
+| Trusted relay set | [`cb77014f…`](https://stellar.expert/explorer/testnet/tx/cb77014f4ca93aaf4be7eab2ec2acbf979e63dc6308f3d67a5a1c89384be9bf1), `polygon-sepolia` / `0xb1D720C2…` |
+| Smoke market created | [`0cb1d91f…`](https://stellar.expert/explorer/testnet/tx/0cb1d91fa20d204dd65c26ea6ca4be64e375ce24c2d772b6f498cde0f2c657e2) |
+| Split 1 USDC | [`b47c0269…`](https://stellar.expert/explorer/testnet/tx/b47c02693251efb988e57aa3a28e558093959000a2f60234539de38e329e4e89) |
+| Merge 1 USDC | [`32d28eaa…`](https://stellar.expert/explorer/testnet/tx/32d28eaae40604f1e901101769614dcc4e7131bb4729c0afe10ecb32c93dbb19) |
+
+The smoke run conserved USDC: the owner balance moved from `36.6444473` to
+`35.6444473` on split and back to `36.6444473` on merge.
+
+### CLOB v6: relay and settlement test (historical, 2026-12-26)
+
+CLOB v6 kept the same official-USDC collateral and added the then-current
 `PolymarketResultRelay` destination. The relay was deployed to Amoy and the
 Stellar CLOB trusts it for `polygon-sepolia`. Only direct CTF markets are
 enabled on this relay: `positionManager()` is the zero address, so the V2
@@ -225,7 +245,7 @@ For a browser user, the frontend wallet panel now walks through the same setup:
    and select **Stellar Testnet**.
 4. Refresh the panel; the USDC balance is read from Horizon.
 
-Do not introduce a mock USDC for the frontend: CLOB v6 hardcodes Circle's
+Do not introduce a mock USDC for the frontend: CLOB v7 hardcodes Circle's
 official testnet USDC SAC. A mock would need its own SAC, trustline, and
 contract deployment, and would make the UI diverge from the deployed market.
 
