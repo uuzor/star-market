@@ -1,14 +1,10 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
-import App from "./App";
-import "./styles.css";
-import "./theme-cue.css";
+import {createRoot} from 'react-dom/client';
+import App from './App.tsx';
+import { StellarWalletProvider } from './wallet/StellarWallet.tsx';
+import './index.css';
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <BrowserRouter>
-      <App />
-    </BrowserRouter>
-  </StrictMode>,
+createRoot(document.getElementById('root')!).render(
+  <StellarWalletProvider>
+    <App />
+  </StellarWalletProvider>,
 );
