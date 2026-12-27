@@ -478,6 +478,7 @@ def create_app(
             if settings.polygon_rpc_url and settings.ctf_address
             else None
         ),
+        testnet_mirror=settings.testnet_mirror,
     )
     queue = CuratorQueue(sessions)
 
@@ -580,6 +581,7 @@ def create_app(
             "soroban_ledger": int(soroban_ledger.value) if soroban_ledger else None,
             "last_sync_at": last_sync.value if last_sync else None,
             "mercury_base_url": settings.mercury_base_url,
+            "testnet_mirror": settings.testnet_mirror,
         }
 
     @app.get("/settlements")

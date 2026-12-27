@@ -74,6 +74,16 @@ The read-only book/trades/positions API is in `indexer/` and uses Soroban RPC
 See [prediction-market-clob.md](docs/prediction-market-clob.md) and
 [indexer/README.md](indexer/README.md).
 
+### Testnet mirror mode
+
+Amoy has no Polymarket CTF. Setting `TESTNET_MIRROR=true` in `indexer/.env`
+lets the curator accept a direct CTF Gamma market whose condition is missing
+from the Amoy mock, and lets the keeper create the matching Stellar market from
+Gamma's outcome count. The keeper deliberately skips relay registration and
+result relaying in this mode: the market is **refund-only** after its refund
+deadline. The create page shows a testnet limitation banner and marks these
+candidates as testnet mirrors. Never enable `TESTNET_MIRROR` on mainnet.
+
 ### V2 scope
 
 Polymarket V2 PositionManager settlement is implemented in the EVM relay for
@@ -112,9 +122,11 @@ npm run dev
 
 The frontend includes a curator form at `/create`: paste a Polymarket market/event
 URL, preview direct CTF candidates, and queue one for the keeper. The indexer
-verifies each candidate against Polygon with `getOutcomeSlotCount`; conditions
-absent from the CTF are shown as blocked, including Polymarket V2/PositionManager
-markets. On the mock Amoy CTF, seed a test condition first with
+normally verifies each candidate against Polygon with `getOutcomeSlotCount`;
+conditions absent from the CTF are shown as blocked, including Polymarket
+V2/PositionManager markets. On Amoy with `TESTNET_MIRROR=true`, missing mock
+conditions are accepted as refund-only testnet mirrors instead. Without mirror
+mode, seed a test condition first with
 `MockConditionalTokens.setCondition(conditionId, 2)`.
 
 The `/settlements` page is the public lifecycle ledger: it lists every indexed

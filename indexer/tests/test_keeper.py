@@ -170,6 +170,7 @@ def _keeper(
     stellar=None,
     alerts=None,
     gateway=None,
+    testnet_mirror=False,
     now=NOW,
 ):
     return Keeper(
@@ -183,6 +184,7 @@ def _keeper(
         close_buffer=3600,
         refund_grace=7 * 24 * 60 * 60,
         min_close_delay=24 * 60 * 60,
+        testnet_mirror=testnet_mirror,
         clock=lambda: now,
     )
 
@@ -472,6 +474,22 @@ def test_skips_market_that_closes_too_soon(tmp_path) -> None:
     assert result.status == "skipped"
     assert "too soon" in (result.error or "")
     assert relay.registered_calls == []
+
+
+def test_testnet_mirror_creates_stellar_market_without_relay(tmp_path) -> None:
+    relay = FakeRelay()
+    relay.outcome_count_value = 0
+    stellar = FakeStellar()
+    result = _keeper(
+        tmp_path, relay=relay, stellar=stellar, testnet_mirror=True
+    ).run_once([CID])[0]
+
+    assert result.status == "created"
+    assert result.testnet_only is True
+    assert result.stellar_tx == "stellar-create-tx"
+    assert stellar.create_calls and stellar.create_calls[0][1] == 2
+    assert relay.registered_calls == []
+    assert relay.relay_calls == []
 
 
 def test_skips_v2_market(tmp_path) -> None:

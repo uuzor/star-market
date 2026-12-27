@@ -430,6 +430,7 @@ class KeeperMarket:
     relay_outcome: int = 0
     execution_tx: str = ""
     executed: bool = False
+    testnet_only: bool = False
     attempts: int = 0
     next_attempt_at: int = 0
     last_error: str | None = None
@@ -509,6 +510,7 @@ class KeeperResult:
     message_id: str | None = None
     execution_tx: str | None = None
     error: str | None = None
+    testnet_only: bool = False
 
 
 class KeeperSkip(RuntimeError):
@@ -530,6 +532,7 @@ class Keeper:
         min_close_delay: int = 24 * 60 * 60,
         max_close_delay: int = 365 * 24 * 60 * 60,
         dry_run: bool = False,
+        testnet_mirror: bool = False,
         clock=now_ts,
     ) -> None:
         self.metadata = metadata
@@ -546,6 +549,7 @@ class Keeper:
         self.min_close_delay = min_close_delay
         self.max_close_delay = max_close_delay
         self.dry_run = dry_run
+        self.testnet_mirror = testnet_mirror
         self.clock = clock
 
     def run_once(self, condition_ids: list[str]) -> list[KeeperResult]:
@@ -597,11 +601,16 @@ class Keeper:
                 outcome_count = len(market.outcomes)
             else:
                 outcome_count = 0
+            testnet_only = False
             if outcome_count < 2 or outcome_count > 32:
-                raise KeeperSkip(
-                    "Condition is not a 2..32 outcome CTF market: "
-                    f"slots={outcome_count}"
-                )
+                if self.testnet_mirror and 2 <= len(market.outcomes) <= 32:
+                    outcome_count = len(market.outcomes)
+                    testnet_only = True
+                else:
+                    raise KeeperSkip(
+                        "Condition is not a 2..32 outcome CTF market: "
+                        f"slots={outcome_count}"
+                    )
             if outcome_count != len(market.outcomes):
                 raise KeeperSkip(
                     "Gamma outcomes do not match CTF outcome slots: "
@@ -642,6 +651,7 @@ class Keeper:
                 outcome_count=outcome_count,
                 metadata_hash=_metadata_hash(market),
                 metadata_uri=getattr(market, "source_url", "") or "",
+                testnet_only=testnet_only,
             )
         else:
             state.question = market.question or state.question
@@ -652,6 +662,33 @@ class Keeper:
                 "planned",
                 close_at=state.close_at,
                 refund_after=state.refund_after,
+            )
+
+        if state.testnet_only:
+            stellar_tx = None
+            if not state.stellar_created:
+                if self.stellar.exists(cid):
+                    state.stellar_created = True
+                else:
+                    stellar_tx = self.stellar.create(
+                        cid,
+                        state.outcome_count,
+                        state.close_at,
+                        state.end_time,
+                        state.refund_after,
+                        bytes.fromhex(state.metadata_hash) if state.metadata_hash else b"",
+                        state.metadata_uri,
+                    )
+                    state.stellar_created = True
+                self.store.put(state)
+            return KeeperResult(
+                cid,
+                "created",
+                close_at=state.close_at,
+                refund_after=state.refund_after,
+                stellar_tx=stellar_tx,
+                error="Testnet mirror: no Polygon result relay; refund path only",
+                testnet_only=True,
             )
 
         stellar_tx = None
@@ -1193,4 +1230,5 @@ def build_keeper(settings: Settings, dry_run: bool = False) -> Keeper:
         refund_grace=settings.keeper_refund_grace,
         min_close_delay=settings.keeper_min_close_delay,
         dry_run=dry_run,
+        testnet_mirror=settings.testnet_mirror,
     )

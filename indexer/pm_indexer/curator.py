@@ -15,6 +15,7 @@ from .keeper import PolymarketMarket, normalize_condition_id
 from .models import CuratorRequest
 
 CONDITION_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{64})$")
+TESTNET_MIRROR = "__testnet_mirror__"
 ACTIVE_QUEUE_STATUSES = (
     "queued",
     "created",
@@ -116,6 +117,7 @@ class CuratorCandidate:
     active: bool
     closed: bool
     version: str
+    testnet_only: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -134,6 +136,7 @@ class CuratorCandidate:
             "active": self.active,
             "closed": self.closed,
             "version": self.version,
+            "testnet_only": self.testnet_only,
         }
 
 
@@ -150,6 +153,7 @@ class CurationService:
         max_close_delay: int = 365 * 24 * 60 * 60,
         timeout: float = 20.0,
         ctf: ConditionRegistry | None = None,
+        testnet_mirror: bool = False,
     ) -> None:
         self.gamma_api_url = gamma_api_url.rstrip("/")
         self.client = client
@@ -159,14 +163,17 @@ class CurationService:
         self.max_close_delay = max_close_delay
         self.timeout = timeout
         self.ctf = ctf
+        self.testnet_mirror = testnet_mirror
 
     def _ctf_reason(self, condition_id: str, expected_outcomes: int | None = None) -> str | None:
         if self.ctf is None:
-            return None
+            return TESTNET_MIRROR if self.testnet_mirror else None
         try:
             slots = self.ctf.outcome_slot_count(condition_id)
         except Exception as exc:
             return f"Could not verify the CTF condition on Polygon: {exc}"
+        if slots == 0 and self.testnet_mirror:
+            return TESTNET_MIRROR
         if slots < 2 or slots > 32:
             return "Condition must be a direct CTF market with 2..32 outcomes"
         if expected_outcomes is not None and slots != expected_outcomes:
@@ -285,7 +292,11 @@ class CurationService:
                 reason = self._ctf_reason(
                     candidate.condition_id, len(candidate.outcomes)
                 )
-                if reason:
+                if reason == TESTNET_MIRROR:
+                    candidate = replace(
+                        candidate, eligible=True, testnet_only=True, reason=None
+                    )
+                elif reason:
                     candidate = replace(candidate, eligible=False, reason=reason)
             candidates.append(candidate)
         if not candidates:
@@ -297,6 +308,7 @@ class CurationService:
         candidates = self.candidates(reference, now)
         return {
             "reference": reference.strip(),
+            "testnet_mode": self.testnet_mirror,
             "candidates": [candidate.as_dict() for candidate in candidates],
         }
 

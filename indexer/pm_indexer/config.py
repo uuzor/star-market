@@ -62,6 +62,7 @@ class Settings:
     keeper_min_close_delay: int = 24 * 60 * 60
     keeper_relay_gas_wei: int = 50_000_000_000_000_000
     keeper_interval: float = 30.0
+    testnet_mirror: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -165,6 +166,7 @@ class Settings:
             keeper_interval=max(
                 1.0, float(os.getenv("KEEPER_INTERVAL_SECONDS", "30"))
             ),
+            testnet_mirror=_bool("TESTNET_MIRROR", False),
         )
 
     def require_sync_config(self) -> None:

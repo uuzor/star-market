@@ -67,6 +67,11 @@ def _service() -> CurationService:
     return CurationService("https://gamma.test", client=_gamma_client())
 
 
+class _MissingCtf:
+    def outcome_slot_count(self, condition_id: str) -> int:
+        return 0
+
+
 def test_parse_reference_accepts_condition_and_polymarket_paths() -> None:
     assert parse_reference(CID) == ("condition", CID)
     assert parse_reference(CID[2:]) == ("condition", CID)
@@ -104,6 +109,31 @@ def test_preview_condition_and_reject_v2() -> None:
     preview = blocked.preview(CID, now=NOW)
     assert preview["candidates"][0]["eligible"] is False
     assert "V2" in (preview["candidates"][0]["reason"] or "")
+
+
+def test_preview_testnet_mirror_allows_missing_ctf() -> None:
+    service = CurationService(
+        "https://gamma.test",
+        client=_gamma_client(),
+        ctf=_MissingCtf(),
+        testnet_mirror=True,
+    )
+    preview = service.preview(CID, now=NOW)
+    candidate = preview["candidates"][0]
+    assert preview["testnet_mode"] is True
+    assert candidate["eligible"] is True
+    assert candidate["testnet_only"] is True
+    assert candidate["reason"] is None
+
+
+def test_preview_missing_ctf_rejected_without_testnet_mirror() -> None:
+    service = CurationService(
+        "https://gamma.test", client=_gamma_client(), ctf=_MissingCtf()
+    )
+    candidate = service.preview(CID, now=NOW)["candidates"][0]
+    assert candidate["eligible"] is False
+    assert candidate["testnet_only"] is False
+    assert "direct CTF" in (candidate["reason"] or "")
 
 
 def test_preview_event_returns_all_binary_candidates() -> None:
