@@ -64,6 +64,19 @@ contract PolymarketResultRelayTest is Test {
         p[2] = c;
     }
 
+    function _payouts2(uint256 a, uint256 b) internal pure returns (uint256[] memory p) {
+        p = new uint256[](2);
+        p[0] = a;
+        p[1] = b;
+    }
+
+    function _registerResolvedRaw(uint256[] memory numerators, uint256 denominator) internal {
+        ctf.setCondition(MARKET, numerators.length);
+        ctf.setPayoutsRaw(MARKET, numerators, denominator);
+        vm.prank(curator);
+        relay.registerMarket(MARKET, PolymarketResultRelay.PositionSystem.CTF, uint8(numerators.length));
+    }
+
     // ------------------------------------------------------------------
     // Registration
     // ------------------------------------------------------------------
@@ -378,6 +391,22 @@ contract PolymarketResultRelayTest is Test {
         _registerResolvedN(MARKET, _payouts(1, 1, 1));
         uint8 outcome = relay.relayResult{value: RELAY_GAS}(MARKET);
         assertEq(outcome, ResultPayload.VOID);
+    }
+
+    function test_Relay_BinaryEqualPayoutsMustBeVoid() public {
+        ctf.setCondition(MARKET, 2);
+        ctf.setPayoutsRaw(MARKET, _payouts2(1, 1), 4);
+        vm.prank(curator);
+        relay.registerMarket(MARKET, PolymarketResultRelay.PositionSystem.CTF, 2);
+
+        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.AmbiguousPayout.selector, 1, 1, 4));
+        relay.relayResult{value: RELAY_GAS}(MARKET);
+    }
+
+    function test_Relay_MultiOutcomeEqualPayoutsMustBeVoid() public {
+        _registerResolvedRaw(_payouts(1, 1, 1), 4);
+        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.AmbiguousMultiPayout.selector, 4, 3));
+        relay.relayResult{value: RELAY_GAS}(MARKET);
     }
 
     function test_Relay_MultiOutcomeAmbiguous() public {

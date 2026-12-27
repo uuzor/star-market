@@ -157,3 +157,19 @@ def test_multi_outcome_complete_set(ingestor: Ingestor) -> None:
         assert session.get(Position, (MARKET_ID, CAROL, 0)).balance == 10 * SHARE
         assert session.get(Position, (MARKET_ID, CAROL, 1)).balance == 10 * SHARE
         assert session.get(Position, (MARKET_ID, CAROL, 2)).balance == 14 * SHARE
+
+
+def test_market_recreation_updates_creation_provenance(ingestor) -> None:
+    first = market_created(1, close_at=4_102_444_800, end_time=4_102_444_800)
+    second = market_created(2, close_at=4_103_049_600, end_time=4_103_049_600)
+    second["contract_id"] = "C" + "B" * 55
+    assert ingestor.ingest(first)
+    assert ingestor.ingest(second)
+
+    from pm_indexer.models import Market
+    with ingestor.sessions() as session:
+        market = session.get(Market, MARKET_ID)
+        assert market is not None
+        assert market.created_event_id == 2
+        assert market.close_at == 4_103_049_600
+        assert market.end_time == 4_103_049_600

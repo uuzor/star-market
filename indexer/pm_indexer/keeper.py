@@ -23,7 +23,6 @@ from .soroban import SorobanViewClient, submitted_tx_hash
 log = logging.getLogger(__name__)
 
 CTF_SYSTEM = 0
-VOID_OUTCOME = 255
 
 RESULT_RELAYED_TOPIC = "0x" + Web3.keccak(
     text="ResultRelayed(bytes32,uint8,bytes,address)"
@@ -137,6 +136,28 @@ class RelayMessage:
         return Web3.keccak(self.payload)
 
 
+PAYLOAD_VERSION = 2
+PAYLOAD_LENGTH = 43
+VOID_OUTCOME = 255
+
+
+def decode_result_payload(payload: bytes, expected_condition_id: str) -> tuple[str, int, int]:
+    """Validate the wire payload before it is trusted by the indexer/keeper."""
+    if len(payload) != PAYLOAD_LENGTH or payload[0] != PAYLOAD_VERSION:
+        raise ValueError(f"invalid relay payload version/length: {len(payload)}")
+    market_id = payload[1:33].hex().lower()
+    outcome_count = payload[33]
+    outcome = payload[34]
+    expected = normalize_condition_id(expected_condition_id)[2:]
+    if market_id != expected:
+        raise ValueError(f"relay payload market mismatch: {market_id} != {expected}")
+    if outcome_count < 2 or outcome_count > 32:
+        raise ValueError(f"invalid relay outcome count: {outcome_count}")
+    if outcome != VOID_OUTCOME and outcome >= outcome_count:
+        raise ValueError(f"invalid relay outcome: {outcome}/{outcome_count}")
+    return market_id, outcome_count, outcome
+
+
 def _hex_value(value: Any) -> str:
     if isinstance(value, bytes):
         return "0x" + value.hex()
@@ -179,6 +200,11 @@ def decode_relay_message(
 
     if payload is None or outcome is None:
         raise ValueError(f"ResultRelayed log not found for {cid} in {tx_hash}")
+    _, _, payload_outcome = decode_result_payload(payload, cid)
+    if payload_outcome != outcome:
+        raise ValueError(
+            f"ResultRelayed outcome mismatch: topic={outcome} payload={payload_outcome}"
+        )
 
     gateway_log_index = None
     for log in receipt["logs"]:
@@ -193,7 +219,7 @@ def decode_relay_message(
 
     return RelayMessage(
         condition_id=cid,
-        outcome=outcome,
+        outcome=payload_outcome,
         payload=payload,
         message_id=f"{tx_hash}-{gateway_log_index}",
         source_chain=source_chain,
@@ -332,6 +358,8 @@ class GammaMetadataSource:
 
 
 class RelayService(Protocol):
+    def outcome_count(self, condition_id: str) -> int: ...
+
     def registered(self, condition_id: str) -> bool: ...
 
     def relayed(self, condition_id: str) -> bool: ...
@@ -512,7 +540,9 @@ class Keeper:
         self.store = store
         self.gateway = gateway
         self.close_buffer = close_buffer
-        self.refund_grace = refund_grace
+        # The Stellar contract rejects anything shorter than its seven-day
+        # resolution/refund boundary.
+        self.refund_grace = max(refund_grace, 7 * 24 * 60 * 60)
         self.min_close_delay = min_close_delay
         self.max_close_delay = max_close_delay
         self.dry_run = dry_run
@@ -556,14 +586,26 @@ class Keeper:
         state = self.store.get(cid)
         now = self.clock()
         if state is None or state.close_at == 0:
-            outcome_count = len(market.outcomes)
-            if outcome_count < 2 or outcome_count > 32:
-                raise KeeperSkip(
-                    f"CTF market must have 2..32 outcomes: {market.outcomes}"
-                )
             if market.version.startswith("v2"):
                 raise KeeperSkip(
                     "Polymarket V2/PositionManager markets are not supported"
+                )
+            counter = getattr(self.relay, "outcome_count", None)
+            if counter is not None:
+                outcome_count = int(counter(cid))
+            elif self.relay.supported(cid):
+                outcome_count = len(market.outcomes)
+            else:
+                outcome_count = 0
+            if outcome_count < 2 or outcome_count > 32:
+                raise KeeperSkip(
+                    "Condition is not a 2..32 outcome CTF market: "
+                    f"slots={outcome_count}"
+                )
+            if outcome_count != len(market.outcomes):
+                raise KeeperSkip(
+                    "Gamma outcomes do not match CTF outcome slots: "
+                    f"{len(market.outcomes)} != {outcome_count}"
                 )
             if market.version == "unknown" and int(cid[-2:], 16) == 0:
                 raise KeeperSkip(
@@ -773,6 +815,11 @@ class Keeper:
         state.next_attempt_at = 0
         state.last_error = None
 
+        if state.refund_after and now >= state.refund_after:
+            raise KeeperSkip(
+                "refund window is open; approved result was not executed"
+            )
+
         if not self.gateway.approved(message):
             self.store.put(state)
             return KeeperResult(
@@ -793,11 +840,6 @@ class Keeper:
                 refund_after=state.refund_after,
                 message_id=state.relay_message_id,
                 error="approved; waiting for Stellar end_time",
-            )
-
-        if now >= state.refund_after:
-            raise KeeperSkip(
-                "refund window is open; approved result was not executed"
             )
 
         execution_tx = self.stellar.execute(
@@ -892,15 +934,17 @@ class Web3Relay:
     def registered(self, condition_id: str) -> bool:
         return bool(self.relay.functions.markets(bytes32(condition_id)).call()[2])
 
+    def outcome_count(self, condition_id: str) -> int:
+        return int(self.ctf.functions.getOutcomeSlotCount(bytes32(condition_id)).call())
+
     def supported(self, condition_id: str) -> bool:
-        slots = int(self.ctf.functions.getOutcomeSlotCount(bytes32(condition_id)).call())
-        return 2 <= slots <= 32
+        return 2 <= self.outcome_count(condition_id) <= 32
 
     def relayed(self, condition_id: str) -> bool:
         return bool(self.relay.functions.relayed(bytes32(condition_id)).call())
 
     def register(self, condition_id: str) -> str:
-        slots = int(self.ctf.functions.getOutcomeSlotCount(bytes32(condition_id)).call())
+        slots = self.outcome_count(condition_id)
         return self._send(
             self.relay.functions.registerMarket(bytes32(condition_id), CTF_SYSTEM, slots)
         )
@@ -973,6 +1017,11 @@ class Web3Relay:
         ]
         winners = [index for index, n in enumerate(numerators) if n == denominator]
         if not winners and all(n == numerators[0] for n in numerators):
+            if numerators[0] == 0 or numerators[0] * count != denominator:
+                raise ValueError(
+                    f"ambiguous payout for {condition_id}: "
+                    f"numerators={numerators} denominator={denominator}"
+                )
             return VOID_OUTCOME
         if len(winners) == 1 and all(
             n == 0 for index, n in enumerate(numerators) if index != winners[0]

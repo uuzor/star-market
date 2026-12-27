@@ -98,18 +98,17 @@ def main() -> None:
         if not condition_ids and not args.from_queue:
             parser.error("keeper requires --condition-id, KEEPER_CONDITION_IDS, or --from-queue")
         keeper = build_keeper(settings, dry_run=args.dry_run)
-        queue = None
-        if args.from_queue:
-            engine = build_engine(settings.database_url)
-            init_db(engine)
-            queue = CuratorQueue(session_factory(engine))
+        # Persist every keeper-managed condition as an audit row, not only
+        # requests created through the public curator form.
+        engine = build_engine(settings.database_url)
+        init_db(engine)
+        queue = CuratorQueue(session_factory(engine))
         while True:
             ids = list(condition_ids)
-            if queue is not None:
+            if args.from_queue:
                 ids.extend(queue.active_ids())
             results = keeper.run_once(ids)
-            if queue is not None:
-                queue.apply(results, keeper.store)
+            queue.apply(results, keeper.store)
             print(json.dumps([asdict(r) for r in results], indent=2))
             if not args.follow:
                 break

@@ -249,6 +249,7 @@ class Ingestor:
                 metadata_hash=p.get("metadata_hash"),
                 metadata_uri=p.get("metadata_uri"),
                 event_id=event_id,
+                creation=True,
             )
             self._metadata(session, p["market_id"], p, event_id)
         elif name == "split":
@@ -284,6 +285,7 @@ class Ingestor:
         metadata_hash: Any = None,
         metadata_uri: str | None = None,
         event_id: int | None = None,
+        creation: bool = False,
     ) -> Market:
         market = session.get(Market, market_id)
         count = max(2, int(outcome_count or (market.outcome_count if market else 2) or 2))
@@ -301,20 +303,30 @@ class Ingestor:
                 collateral=0,
                 metadata_hash=_hash_value(metadata_hash),
                 metadata_uri=metadata_uri,
-                created_event_id=event_id,
+                created_event_id=event_id if creation else None,
             )
             session.add(market)
         else:
-            if close_at and not market.close_at:
-                market.close_at = close_at
+            # A CLOB redeploy can re-create the same condition id. The latest
+            # creation event is the authoritative schedule/provenance; replaying
+            # an older event must not move it backwards.
+            is_latest_creation = creation and event_id is not None and (
+                market.created_event_id is None or event_id > market.created_event_id
+            )
+            if is_latest_creation:
+                market.created_event_id = event_id
+                if close_at:
+                    market.close_at = close_at
+                if end_time:
+                    market.end_time = end_time
+                if refund_after:
+                    market.refund_after = refund_after
+                if metadata_hash:
+                    market.metadata_hash = _hash_value(metadata_hash)
+                if metadata_uri:
+                    market.metadata_uri = metadata_uri
             if outcome_count is not None and market.outcome_count != count:
                 market.outcome_count = count
-            if end_time and not market.end_time:
-                market.end_time = end_time
-            if metadata_hash and not market.metadata_hash:
-                market.metadata_hash = _hash_value(metadata_hash)
-            if metadata_uri and not market.metadata_uri:
-                market.metadata_uri = metadata_uri
         if not market.supplies or len(market.supplies) != market.outcome_count:
             market.supplies = [0] * market.outcome_count
         if refund_after and not market.refund_after:

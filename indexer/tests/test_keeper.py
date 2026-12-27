@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 from pm_indexer.keeper import (
+    decode_result_payload,
     GammaMetadataSource,
     Keeper,
     KeeperStore,
@@ -42,16 +44,20 @@ class FakeRelay:
         self.is_registered = False
         self.is_relayed = False
         self.supported_conditions: set[str] | None = None
+        self.outcome_count_value = 2
         self.registered_calls: list[str] = []
         self.relay_calls: list[str] = []
         self.message_calls: list[tuple[str, str | None]] = []
         self.payload = PAYLOAD
         self.outcome = 0
 
+    def outcome_count(self, condition_id: str) -> int:
+        if self.supported_conditions is not None and condition_id not in self.supported_conditions:
+            return 0
+        return self.outcome_count_value
+
     def supported(self, condition_id: str) -> bool:
-        if self.supported_conditions is None:
-            return True
-        return condition_id in self.supported_conditions
+        return 2 <= self.outcome_count(condition_id) <= 32
 
     def registered(self, condition_id: str) -> bool:
         return self.is_registered
@@ -349,6 +355,26 @@ def test_does_not_execute_after_refund_window_opens(tmp_path) -> None:
     assert stellar.execute_calls == []
 
 
+def test_stops_after_refund_window_even_without_approval(tmp_path) -> None:
+    relay = FakeRelay()
+    gateway = FakeGateway()
+    keeper = _keeper(tmp_path, relay=relay, gateway=gateway, ctf=FakeCTF(outcome=0))
+
+    keeper.run_once([CID])
+    state = keeper.store.get(CID)
+    assert state is not None
+    state.relayed = True
+    state.relay_tx = "0xrelay-result-tx"
+    keeper.store.put(state)
+    keeper.clock = lambda: state.refund_after
+
+    result = keeper.run_once([CID])[0]
+
+    assert result.status == "skipped"
+    assert "refund window" in (result.error or "")
+    assert gateway.approved_calls == []
+
+
 def test_decodes_payload_and_message_id_from_relay_receipt() -> None:
     from eth_abi import encode
 
@@ -387,6 +413,22 @@ def test_decodes_payload_and_message_id_from_relay_receipt() -> None:
     assert message.outcome == 0
     assert message.message_id == f"{tx_hash}-3"
     assert message.source_address == "0xRelay"
+
+
+def test_rejects_payload_with_wrong_market_id() -> None:
+    bad = bytearray(PAYLOAD)
+    bad[1] ^= 0xFF
+
+    with pytest.raises(ValueError, match="market mismatch"):
+        decode_result_payload(bytes(bad), CID)
+
+
+def test_rejects_payload_with_outcome_outside_count() -> None:
+    bad = bytearray(PAYLOAD)
+    bad[34] = 2
+
+    with pytest.raises(ValueError, match="invalid relay outcome"):
+        decode_result_payload(bytes(bad), CID)
 
 
 def test_relays_result_after_gamma_closes(tmp_path) -> None:
@@ -738,6 +780,26 @@ def test_recovers_when_create_landed_before_rpc_error(tmp_path) -> None:
     state = keeper.store.get(CID)
     assert state is not None and state.stellar_created is True
     assert relay.registered_calls == [CID]
+
+
+def test_skips_when_gamma_outcomes_do_not_match_ctf(tmp_path) -> None:
+    metadata = FakeMetadata(
+        PolymarketMarket(
+            condition_id=CID,
+            question="Mismatched arity",
+            outcomes=("Yes", "No", "Maybe"),
+            end_date=VALID_END,
+        )
+    )
+    relay = FakeRelay()
+    relay.outcome_count_value = 2
+    stellar = FakeStellar()
+
+    result = _keeper(tmp_path, metadata=metadata, relay=relay, stellar=stellar).run_once([CID])[0]
+
+    assert result.status == "skipped"
+    assert "Gamma outcomes do not match" in (result.error or "")
+    assert stellar.create_calls == []
 
 
 def test_skips_condition_absent_from_ctf(tmp_path) -> None:

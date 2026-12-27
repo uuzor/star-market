@@ -195,11 +195,13 @@ def test_api_preview_and_enqueue(settings: Settings, engine: Engine) -> None:
         )
         assert queued.status_code == 202
         assert queued.json()["status"] == "queued"
+        assert queued.json()["market_id"] == CID[2:].lower()
 
         status = client.get(f"/curator/requests/{CID}")
         assert status.status_code == 200
         assert status.json()["status"] == "queued"
         assert status.json()["note"] == "test"
+        assert status.json()["market_id"] == CID[2:].lower()
 
         duplicate = client.post("/curator/requests", json={"condition_id": CID})
         assert duplicate.status_code == 202
@@ -222,3 +224,39 @@ def test_preview_blocks_condition_missing_from_ctf() -> None:
     candidate = preview["candidates"][0]
     assert candidate["eligible"] is False
     assert "2..32" in (candidate["reason"] or "")
+
+
+def test_preview_blocks_gamma_ctf_arity_mismatch() -> None:
+    service = CurationService(
+        "https://gamma.test", client=_gamma_client(), ctf=FakeRegistry(3)
+    )
+    preview = service.preview(CID, now=NOW)
+    candidate = preview["candidates"][0]
+    assert candidate["eligible"] is False
+    assert "Gamma outcomes do not match" in (candidate["reason"] or "")
+
+
+def test_apply_records_manual_keeper_condition(engine: Engine) -> None:
+    sessions = session_factory(engine)
+    queue = CuratorQueue(sessions)
+    state = SimpleNamespace(question="Manual keeper market")
+    queue.apply(
+        [
+            SimpleNamespace(
+                condition_id=CID,
+                status="relayed",
+                stellar_tx="abc",
+                relay_tx="def",
+                close_at=123,
+                refund_after=456,
+                error=None,
+            )
+        ],
+        SimpleNamespace(get=lambda _: state),
+    )
+    row = queue.get(CID)
+    assert row is not None
+    assert row.question == "Manual keeper market"
+    assert row.status == "relayed"
+    assert row.stellar_tx == "abc"
+    assert row.relay_tx == "def"

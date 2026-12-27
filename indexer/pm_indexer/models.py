@@ -173,7 +173,7 @@ class CuratorRequest(Base):
 
     condition_id: Mapped[str] = mapped_column(String(66), primary_key=True)
     question: Mapped[str] = mapped_column(Text, default="")
-    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    status: Mapped[str] = mapped_column(String(32), default="queued", index=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     close_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     refund_after: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

@@ -18,6 +18,7 @@ from tests.helpers import (
     P50,
     P60,
     SHARE,
+    event,
     market_created,
     place,
     resolve,
@@ -201,6 +202,32 @@ def test_settlements_marks_manual_resolution(client) -> None:
     assert row["delivery_tx"] is None
     assert row["resolve_tx"] == f"{2:064x}"
     assert row["winning_outcome"] == 1
+
+
+def test_legacy_contract_markets_are_hidden(client) -> None:
+    c, app = client
+    legacy_id = "cd" * 32
+    legacy = event(
+        1,
+        "MarketCreated",
+        {
+            "market_id": legacy_id,
+            "outcome_count": 2,
+            "close_at": 4_102_444_800,
+            "end_time": 4_102_444_800,
+            "refund_after": 4_103_049_600,
+            "metadata_hash": "00" * 32,
+            "metadata_uri": "",
+        },
+    )
+    legacy["contract_id"] = "C" + "B" * 55
+    _ingest(app, [legacy])
+
+    assert c.get("/markets").json()["markets"] == []
+    assert c.get(f"/markets/{legacy_id}").status_code == 404
+    assert c.get(f"/markets/{legacy_id}/book").status_code == 404
+    legacy_rows = c.get("/markets?include_legacy=true").json()["markets"]
+    assert [row["market_id"] for row in legacy_rows] == [legacy_id]
 
 
 def test_settlements_paginates(client) -> None:

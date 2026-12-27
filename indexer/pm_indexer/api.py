@@ -529,6 +529,39 @@ def create_app(
         with sessions() as session:
             yield session
 
+    def _market_contract_id(session: Session, market: Market) -> str | None:
+        event_id = market.updated_event_id or market.created_event_id
+        if event_id is None:
+            return None
+        event = session.get(RawEvent, event_id)
+        return event.contract_id if event is not None else None
+
+    def _market_on_active_contract(session: Session, market: Market) -> bool:
+        if not settings.clob_contract_id:
+            return True
+        return _market_contract_id(session, market) == settings.clob_contract_id
+
+    def _require_market(session: Session, market_id: str) -> Market:
+        market = session.get(Market, market_id)
+        if market is None or not _market_on_active_contract(session, market):
+            raise HTTPException(status_code=404, detail="market not found")
+        return market
+
+    def _active_trades(session: Session, limit: int) -> list[Trade]:
+        stmt = select(Trade).order_by(
+            Trade.ledger.is_(None), Trade.ledger.desc(), Trade.event_id.desc()
+        )
+        if settings.clob_contract_id:
+            active_ids = [
+                market.market_id
+                for market in session.execute(select(Market)).scalars()
+                if _market_on_active_contract(session, market)
+            ]
+            if not active_ids:
+                return []
+            stmt = stmt.where(Trade.market_id.in_(active_ids))
+        return session.execute(stmt.limit(limit)).scalars().all()
+
     @app.get("/health")
     def health(session: Session = Depends(get_session)) -> dict:
         last_event = session.execute(select(func.max(RawEvent.id))).scalar()
@@ -559,6 +592,8 @@ def create_app(
         markets = session.execute(
             select(Market).order_by(Market.created_at.desc())
         ).scalars().all()
+        if settings.clob_contract_id:
+            markets = [m for m in markets if _market_on_active_contract(session, m)]
         request_rows = session.execute(select(CuratorRequest)).scalars().all()
         requests = {
             _condition_market_id(row.condition_id): row
@@ -566,19 +601,20 @@ def create_app(
         }
         market_ids = {market.market_id.lower() for market in markets}
 
-        event_ids = [
-            market.created_event_id
-            for market in markets
-            if market.created_event_id is not None
-        ]
-        creation_events: dict[int, RawEvent] = {}
-        if event_ids:
-            creation_events = {
-                event.id: event
-                for event in session.execute(
-                    select(RawEvent).where(RawEvent.id.in_(event_ids))
-                ).scalars().all()
-            }
+        creation_events: dict[str, RawEvent] = {}
+        creation_query = select(RawEvent).where(
+            RawEvent.event_name == "market_created"
+        )
+        if settings.clob_contract_id:
+            creation_query = creation_query.where(
+                RawEvent.contract_id == settings.clob_contract_id
+            )
+        for event in session.execute(
+            creation_query.order_by(RawEvent.id)
+        ).scalars().all():
+            market_id = _event_market_id(event)
+            if market_id is not None:
+                creation_events[market_id] = event
 
         delivery_events: dict[str, RawEvent] = {}
         resolve_events: dict[str, RawEvent] = {}
@@ -603,7 +639,7 @@ def create_app(
                 _settlement_dict(
                     market,
                     requests.get(market_id),
-                    creation_events.get(market.created_event_id),
+                    creation_events.get(market_id),
                     delivery_events.get(market_id),
                     resolve_events.get(market_id),
                     now,
@@ -621,11 +657,15 @@ def create_app(
     def list_markets(
         limit: int = Query(50, ge=1, le=200),
         offset: int = Query(0, ge=0),
+        include_legacy: bool = Query(False),
         session: Session = Depends(get_session),
     ) -> dict:
         rows = session.execute(
-            select(Market).order_by(Market.created_at.desc()).offset(offset).limit(limit)
+            select(Market).order_by(Market.created_at.desc())
         ).scalars().all()
+        if not include_legacy and settings.clob_contract_id:
+            rows = [m for m in rows if _market_on_active_contract(session, m)]
+        rows = rows[offset : offset + limit]
         now = int(time.time())
         return {
             "markets": [
@@ -651,8 +691,9 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         for candidate in preview["candidates"]:
             market = session.get(Market, candidate["condition_id"][2:])
-            candidate["already_indexed"] = market is not None
-            if market is not None:
+            indexed = market is not None and _market_on_active_contract(session, market)
+            candidate["already_indexed"] = indexed
+            if indexed:
                 candidate["market_status"] = _market_status(market)
         return preview
 
@@ -672,7 +713,7 @@ def create_app(
             )
         candidate = eligible[0]
         market = session.get(Market, candidate.condition_id[2:])
-        if market is not None:
+        if market is not None and _market_on_active_contract(session, market):
             return {
                 "condition_id": candidate.condition_id,
                 "question": candidate.question,
@@ -685,7 +726,7 @@ def create_app(
             "condition_id": row.condition_id,
             "question": row.question,
             "status": row.status,
-            "market_id": None,
+            "market_id": row.condition_id[2:].lower(),
             "close_at": row.close_at,
             "refund_after": row.refund_after,
         }
@@ -702,17 +743,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="curation request not found")
         body = queue.as_dict(row)
         market = session.get(Market, row.condition_id[2:])
-        body["already_indexed"] = market is not None
-        body["market_status"] = _market_status(market) if market else None
+        indexed = market is not None and _market_on_active_contract(session, market)
+        body["already_indexed"] = indexed
+        body["market_status"] = _market_status(market) if indexed else None
         return body
 
     @app.get("/markets/{market_id}")
     def get_market(
         market_id: str, session: Session = Depends(get_session)
     ) -> dict:
-        market = session.get(Market, market_id)
-        if market is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        market = _require_market(session, market_id)
         return {
             **_market_dict(
                 market,
@@ -730,8 +770,7 @@ def create_app(
         limit: int = Query(100, ge=1, le=500),
         session: Session = Depends(get_session),
     ) -> dict:
-        if session.get(Market, market_id) is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        _require_market(session, market_id)
         stmt = select(Order).where(Order.market_id == market_id)
         if owner:
             stmt = stmt.where(Order.owner == owner)
@@ -751,8 +790,7 @@ def create_app(
         limit: int = Query(50, ge=1, le=200),
         session: Session = Depends(get_session),
     ) -> dict:
-        if session.get(Market, market_id) is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        _require_market(session, market_id)
         rows = session.execute(
             select(Trade)
             .where(Trade.market_id == market_id)
@@ -769,11 +807,7 @@ def create_app(
         limit: int = Query(30, ge=1, le=200),
         session: Session = Depends(get_session),
     ) -> dict:
-        rows = session.execute(
-            select(Trade)
-            .order_by(Trade.ledger.is_(None), Trade.ledger.desc(), Trade.event_id.desc())
-            .limit(limit)
-        ).scalars().all()
+        rows = _active_trades(session, limit)
         return {
             "price_scale": PRICE_SCALE,
             "trades": [_trade_dict(session, trade) for trade in rows],
@@ -785,9 +819,7 @@ def create_app(
         depth: int = Query(20, ge=1, le=100),
         session: Session = Depends(get_session),
     ) -> dict:
-        market = session.get(Market, market_id)
-        if market is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        market = _require_market(session, market_id)
         orders = session.execute(
             select(Order).where(
                 Order.market_id == market_id,
@@ -848,8 +880,7 @@ def create_app(
         limit: int = Query(50, ge=1, le=200),
         session: Session = Depends(get_session),
     ) -> dict:
-        if session.get(Market, market_id) is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        _require_market(session, market_id)
         rows = session.execute(
             select(Trade)
             .where(Trade.market_id == market_id)
@@ -879,6 +910,7 @@ def create_app(
         order = session.get(Order, order_id)
         if order is None:
             raise HTTPException(status_code=404, detail="order not found")
+        _require_market(session, order.market_id)
         return {
             "order_id": order.order_id,
             "market_id": order.market_id,
@@ -896,8 +928,7 @@ def create_app(
     def get_position(
         market_id: str, owner: str, session: Session = Depends(get_session)
     ) -> dict:
-        if session.get(Market, market_id) is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        _require_market(session, market_id)
         rows = session.execute(
             select(Position).where(
                 Position.market_id == market_id, Position.owner == owner
@@ -917,9 +948,7 @@ def create_app(
     def get_market_metadata(
         market_id: str, session: Session = Depends(get_session)
     ) -> dict:
-        market = session.get(Market, market_id)
-        if market is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        market = _require_market(session, market_id)
         return _metadata_dict(session, market)
 
     @app.get("/markets/{market_id}/holders")
@@ -928,8 +957,7 @@ def create_app(
         limit: int = Query(100, ge=1, le=500),
         session: Session = Depends(get_session),
     ) -> dict:
-        if session.get(Market, market_id) is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        _require_market(session, market_id)
         rows = session.execute(
             select(Position)
             .where(Position.market_id == market_id, Position.balance > 0)
@@ -952,8 +980,7 @@ def create_app(
     def get_history(
         market_id: str, session: Session = Depends(get_session)
     ) -> dict:
-        if session.get(Market, market_id) is None:
-            raise HTTPException(status_code=404, detail="market not found")
+        _require_market(session, market_id)
         stats = _market_stats(session, market_id)
         return {
             "market_id": market_id,
@@ -967,11 +994,7 @@ def create_app(
         limit: int = Query(50, ge=1, le=200),
         session: Session = Depends(get_session),
     ) -> dict:
-        rows = session.execute(
-            select(Trade)
-            .order_by(Trade.ledger.is_(None), Trade.ledger.desc(), Trade.event_id.desc())
-            .limit(limit)
-        ).scalars().all()
+        rows = _active_trades(session, limit)
         return {
             "price_scale": PRICE_SCALE,
             "trades": [

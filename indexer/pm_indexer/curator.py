@@ -160,7 +160,7 @@ class CurationService:
         self.timeout = timeout
         self.ctf = ctf
 
-    def _ctf_reason(self, condition_id: str) -> str | None:
+    def _ctf_reason(self, condition_id: str, expected_outcomes: int | None = None) -> str | None:
         if self.ctf is None:
             return None
         try:
@@ -169,6 +169,11 @@ class CurationService:
             return f"Could not verify the CTF condition on Polygon: {exc}"
         if slots < 2 or slots > 32:
             return "Condition must be a direct CTF market with 2..32 outcomes"
+        if expected_outcomes is not None and slots != expected_outcomes:
+            return (
+                "Gamma outcomes do not match CTF outcome slots: "
+                f"{expected_outcomes} != {slots}"
+            )
         return None
 
     def _get(self, path: str, params: dict[str, Any]) -> Any:
@@ -277,7 +282,9 @@ class CurationService:
                 continue
             seen.add(candidate.condition_id)
             if candidate.eligible:
-                reason = self._ctf_reason(candidate.condition_id)
+                reason = self._ctf_reason(
+                    candidate.condition_id, len(candidate.outcomes)
+                )
                 if reason:
                     candidate = replace(candidate, eligible=False, reason=reason)
             candidates.append(candidate)
@@ -344,7 +351,20 @@ class CuratorQueue:
                 cid = normalize_condition_id(result.condition_id)
                 row = session.get(CuratorRequest, cid)
                 if row is None:
-                    continue
+                    state = store.get(cid) if store is not None else None
+                    if state is None:
+                        continue
+                    row = CuratorRequest(
+                        condition_id=cid,
+                        question=state.question or "",
+                        status="queued",
+                    )
+                    session.add(row)
+                    session.flush()
+                elif not row.question:
+                    state = store.get(cid) if store is not None else None
+                    if state is not None and state.question:
+                        row.question = state.question
                 if result.stellar_tx:
                     row.stellar_tx = result.stellar_tx
                 if result.relay_tx:
@@ -393,6 +413,9 @@ class CuratorQueue:
     def as_dict(row: CuratorRequest) -> dict[str, Any]:
         return {
             "condition_id": row.condition_id,
+            "market_id": row.condition_id[2:].lower()
+            if row.condition_id[:2].lower() == "0x"
+            else row.condition_id.lower(),
             "question": row.question,
             "status": row.status,
             "note": row.note,

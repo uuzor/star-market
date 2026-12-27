@@ -9,8 +9,8 @@ No liquidations, no leverage, no price-speed bots. The main market is an
 escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
-> Status: **testnet-stage prototype, not audited.** EVM: 50 tests (41 unit +
-> 9 mainnet-fork) pass. Soroban: 38 CLOB tests. Indexer/keeper: 67 Python tests.
+> Status: **testnet-stage prototype, not audited.** EVM: 52 tests (43 unit +
+> 9 mainnet-fork) pass. Soroban: 38 CLOB tests. Indexer/keeper: 82 Python tests.
 > Frontend build passes.
 > The relay is deployed on Amoy and the Stellar CLOB trusts it. A real result
 > was relayed through Axelar and approved by the Stellar gateway. A second
@@ -29,7 +29,7 @@ src/                                  Polygon (Foundry)
   ResultPayload.sol                   43-byte wire format (encode)
   interfaces/                         Axelar gateway + gas service + CTF
 test/
-  PolymarketResultRelay.t.sol         41 unit tests (incl. cross-language golden vector)
+  PolymarketResultRelay.t.sol         43 unit tests (incl. cross-language golden vector)
   RelayFork.t.sol                     9 fork tests vs real CTF + PositionManager (binary, multi, void, V2 payout)
   mocks/                              mock CTF / gateway / gas service
 script/Deploy.s.sol                   deploy relay (and a mock CTF for Amoy)
@@ -38,7 +38,7 @@ stellar/contracts/prediction-market/  Stellar (Soroban, Rust) — main market CL
   src/test.rs                         38 tests (orders, fractional amounts, N-outcome complete sets, close, refund, resolution, Axelar)
 indexer/                              event indexer + order-book API
   pm_indexer/                         XDR decoder, projections, FastAPI, CLI
-  tests/                              67 tests (decode, RPC events, projections, API, reconciler, lock, ledger, matcher)
+  tests/                              82 tests (decode, RPC events, projections, API, reconciler, lock, ledger, matcher)
   README.md                           setup, API, webhook, limits
 frontend/                             React + Vite prediction-market client
   src/pages/                          discovery, market detail, creation, settlements
@@ -80,7 +80,7 @@ See [prediction-market-clob.md](docs/prediction-market-clob.md) and
 # One-time: vendor the Foundry test library if lib/forge-std is missing
 forge install foundry-rs/forge-std --no-commit 2>/dev/null || true
 
-# Polygon side: 50 tests (41 unit + 9 mainnet fork)
+# Polygon side: 52 tests (43 unit + 9 mainnet fork)
 forge test
 
 # Override the fork RPC if the default public endpoint is unavailable.

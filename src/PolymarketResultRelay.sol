@@ -273,7 +273,12 @@ contract PolymarketResultRelay {
             uint256 n1 = conditionalTokens.payoutNumerators(marketId, 1);
             if (n0 == denominator && n1 == 0) return 0;
             if (n1 == denominator && n0 == 0) return 1;
-            if (n0 == n1) return ResultPayload.VOID;
+            if (n0 == n1) {
+                if (n0 == 0 || n0 + n1 != denominator) {
+                    revert AmbiguousPayout(n0, n1, denominator);
+                }
+                return ResultPayload.VOID;
+            }
             revert AmbiguousPayout(n0, n1, denominator);
         }
 
@@ -292,7 +297,12 @@ contract PolymarketResultRelay {
                 hasPartial = true;
             }
         }
-        if (equal) return ResultPayload.VOID;
+        if (equal) {
+            if (first == 0 || denominator % outcomeCount != 0 || first != denominator / outcomeCount) {
+                revert AmbiguousMultiPayout(denominator, outcomeCount);
+            }
+            return ResultPayload.VOID;
+        }
         if (hasPartial) revert AmbiguousMultiPayout(denominator, outcomeCount);
         if (winner != type(uint256).max) return uint8(winner);
         revert AmbiguousMultiPayout(denominator, outcomeCount);

@@ -22,13 +22,17 @@ contract MockConditionalTokens {
     }
 
     function setPayouts(bytes32 id, uint256[] memory numerators) public {
-        Cond storage c = conds[id];
-        c.numerators = numerators;
         uint256 sum;
         for (uint256 i; i < numerators.length; i++) {
             sum += numerators[i];
         }
-        c.denominator = sum;
+        setPayoutsRaw(id, numerators, sum);
+    }
+
+    function setPayoutsRaw(bytes32 id, uint256[] memory numerators, uint256 denominator) public {
+        Cond storage c = conds[id];
+        c.numerators = numerators;
+        c.denominator = denominator;
     }
 
     function getOutcomeSlotCount(bytes32 id) external view returns (uint256) {
