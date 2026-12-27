@@ -211,8 +211,20 @@ does not replace a production Axelar execution run.
 
 ### Testnet USDC funding
 
-The official Stellar testnet USDC was acquired without CCTP through a path
-payment:
+For a browser user, the frontend wallet panel now walks through the same setup:
+
+1. Fund the Stellar testnet account with XLM through
+   [Friendbot](https://friendbot.stellar.org/).
+2. Add the official USDC trustline (`GBBD47IF6…`) from the wallet panel.
+3. Copy the address into the [Circle testnet faucet](https://faucet.circle.com/)
+   and select **Stellar Testnet**.
+4. Refresh the panel; the USDC balance is read from Horizon.
+
+Do not introduce a mock USDC for the frontend: CLOB v6 hardcodes Circle's
+official testnet USDC SAC. A mock would need its own SAC, trustline, and
+contract deployment, and would make the UI diverge from the deployed market.
+
+The protocol-level test account used a path payment instead:
 
 | Step | Transaction / result |
 | - | - |
