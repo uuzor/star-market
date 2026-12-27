@@ -129,9 +129,11 @@ A result relay transaction
 produced Axelar message `0xab09552e…-3`, which the Stellar gateway approved at
 ledger 6459291. Its execution is time-gated until the market's `end_time`.
 
-CLOB v7 (`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA`) uses
-the same trusted relay key, but this relay still points at v6. v7 settlement
-needs a relay destination cutover or a new relay.
+CLOB v7 (`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA`) uses a
+separate relay at `0xAaf09aCEBB9bAa77A3B518D2f331438624D0EBC3`, deployed with v7 as its destination in tx
+`4032597f20942006b373e6edbebc4aa6c49920e8adbf2b7d1954fac2702c0f06`. CLOB v7
+trusts it for `polygon-sepolia`; the trusted-relay update is tx
+`89b819626395f78d7f3bd68a11b56628c90fbfb9060f3c08b7b9fd1f7db5d58d`.
 
 ### Gas payment and gateway call must be atomic
 

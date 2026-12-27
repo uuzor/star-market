@@ -156,7 +156,8 @@ Network: Stellar testnet (`Test SDF Network ; September 2015`).
 | Official testnet USDC SAC | [`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`](https://lab.stellar.org/r/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA) | Current quote asset; Circle-issued, 7 decimals |
 | `prediction-market` CLOB v7 | [`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA`](https://lab.stellar.org/r/testnet/contract/CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA) | Current CLOB; crossing/pro-rata complete sets; official USDC; 2–32 outcomes |
 | `prediction-market` CLOB v6 (legacy) | [`CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR`](https://lab.stellar.org/r/testnet/contract/CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR) | Historical exact-complement CLOB; old markets only |
-| Amoy result relay → CLOB v6 (legacy destination) | [`0xb1D720C25D9f16F184f936e1EF107343b72673AD`](https://amoy.polygonscan.com/address/0xb1D720C25D9f16F184f936e1EF107343b72673AD) | Current relay; v7 trusts it, but the destination cutover is pending |
+| Amoy result relay → CLOB v7 | [`0xAaf09aCEBB9bAa77A3B518D2f331438624D0EBC3`](https://amoy.polygonscan.com/address/0xAaf09aCEBB9bAa77A3B518D2f331438624D0EBC3) | Current v7 relay; deployed 2026-12-27 |
+| Amoy result relay → CLOB v6 (legacy) | [`0xb1D720C25D9f16F184f936e1EF107343b72673AD`](https://amoy.polygonscan.com/address/0xb1D720C25D9f16F184f936e1EF107343b72673AD) | Legacy relay for v6 markets |
 | `prediction-market` CLOB v5 (legacy) | [`CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4`](https://lab.stellar.org/r/testnet/contract/CCJU27MHDRNIPP4I5PXRCVCRW5GHQ2JFQDUV7MGRJ3FTKLMKYOGXSJV4) | Historical; official USDC collateral |
 | Amoy result relay → CLOB v5 (legacy) | [`0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428`](https://amoy.polygonscan.com/address/0x5ca0f5434d3Bb843FF080cD162A7cD2fB34b0428) | Historical |
 | Test USDC SAC (legacy) | [`CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY`](https://lab.stellar.org/r/testnet/contract/CDB3SJUMRT44476SBCSSWYTIWYOFOQW2SLBJMEABC5EHLHRR66IIWVOY) | Historical custom asset; issuer = deployer |
@@ -172,15 +173,15 @@ v6 CLOBs and custom test USDC below are kept as historical deployments.
 ### CLOB v7: crossing/pro-rata complete sets (2026-12-27)
 
 CLOB v7 adds pro-rata settlement for crossing complete sets. It keeps official
-USDC, the same owner/resolver/gateway, and trusts the existing Amoy relay for
-`polygon-sepolia`. The Amoy relay still points at v6, so v7 markets will not
-receive Axelar results until a relay destination cutover or a new relay.
+USDC, the same owner/resolver/gateway, and trusts the new Amoy relay for
+`polygon-sepolia`. The old relay remains available for v6 markets.
 
 | Step | Transaction / address |
 | - | - |
 | CLOB v7 | [`CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA`](https://lab.stellar.org/r/testnet/contract/CCTWQIE2IK2BZ25N7UHW5ELZC4J26CZ2QV4MP2DHVESE3QE7O24UTDVA) |
 | Wasm hash | `4486a02b5877b898f3277701a96f3bfd8abad9a5e7a816f241975228069ca571` |
-| Trusted relay set | [`cb77014f…`](https://stellar.expert/explorer/testnet/tx/cb77014f4ca93aaf4be7eab2ec2acbf979e63dc6308f3d67a5a1c89384be9bf1), `polygon-sepolia` / `0xb1D720C2…` |
+| Deploy Amoy relay → v7 | [`0xAaf09aCEBB9bAa77A3B518D2f331438624D0EBC3`](https://amoy.polygonscan.com/address/0xAaf09aCEBB9bAa77A3B518D2f331438624D0EBC3) (tx [`4032597f…`](https://amoy.polygonscan.com/tx/4032597f20942006b373e6edbebc4aa6c49920e8adbf2b7d1954fac2702c0f06)) |
+| Trusted relay set | [`89b81962…`](https://stellar.expert/explorer/testnet/tx/89b819626395f78d7f3bd68a11b56628c90fbfb9060f3c08b7b9fd1f7db5d58d), `polygon-sepolia` / `0xAaf09aCE…` |
 | Smoke market created | [`0cb1d91f…`](https://stellar.expert/explorer/testnet/tx/0cb1d91fa20d204dd65c26ea6ca4be64e375ce24c2d772b6f498cde0f2c657e2) |
 | Split 1 USDC | [`b47c0269…`](https://stellar.expert/explorer/testnet/tx/b47c02693251efb988e57aa3a28e558093959000a2f60234539de38e329e4e89) |
 | Merge 1 USDC | [`32d28eaa…`](https://stellar.expert/explorer/testnet/tx/32d28eaae40604f1e901101769614dcc4e7131bb4729c0afe10ecb32c93dbb19) |
