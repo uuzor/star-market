@@ -13,10 +13,11 @@ market not started". The original parimutuel path remains as legacy.
 > 9 mainnet-fork) pass. Soroban: 38 CLOB tests. Indexer/keeper: 67 Python tests.
 > Frontend build passes.
 > The relay is deployed on Amoy and the Stellar CLOB trusts it. A real result
-> was relayed through Axelar and approved by the Stellar gateway; execution is
-> time-gated by the CLOB `end_time`. Full execution into the production CLOB is
-> not yet observed. A time-relaxed clone verified the Stellar resolve/redeem
-> payout path live. The indexer defaults to direct Soroban RPC events (no
+> was relayed through Axelar and approved by the Stellar gateway. A second
+> relay with the time-relaxed clone as destination approved a message in about
+> 40 seconds; that approved message was executed into the clone and 5 USDC was
+> redeemed. Production CLOB execution is still time-gated by its `end_time`.
+> The indexer defaults to direct Soroban RPC events (no
 > Mercury JWT); the frontend reads live markets and signs CLOB trades with
 > Freighter. Do not take real money yet.
 
@@ -196,24 +197,48 @@ payment:
 CCTP is still not used for settlement. If it is added for deposits later,
 remember that CCTP delivers 6-decimal USDC while Stellar USDC uses 7 decimals.
 
-### Remaining execution gap
+### Axelar end-to-end execution proof
 
-A direct Axelar call to the time-relaxed clone was attempted, but the gas
-payment was only `0.008 POL` and no `message_approved` event appeared. The
-production relay used `0.05 POL` successfully. The Amoy deployer is now at
-`0.004471150970092271 POL`, so another full execution test needs roughly
-`0.05 POL` in gas.
+The earlier "underfunded gas" diagnosis was wrong. The failing clone attempt
+paid Axelar gas and called the gateway from the EOA in two separate
+transactions. The Stellar gateway only records a GMP message when
+`GasService.pay_native_gas_for_contract_call` and `Gateway.call_contract` run
+in the **same transaction**. A plain EOA cannot batch those calls, so the
+gateway call alone produced no message ID. Axelarscan's GMP API also returns
+no rows for Stellar messages, including the successful one, so it cannot be
+used to judge Stellar delivery. Read the Stellar gateway's `message_approved`
+events instead.
 
-| Step | Transaction / result |
+A new relay was deployed with the clone as its destination. Its
+`relayResult` function makes both calls atomically. This produced message
+`0xee7b932a…-3`; the Stellar gateway approved it at ledger `6461293`, about 40
+seconds after the Amoy transaction. The approved message was then executed
+into the clone with outcome 1. Redeeming the winner's 5 USDC left the market
+with zero collateral and zero outstanding supplies.
+
+| Step | Transaction / address |
 | - | - |
-| Gas payment for clone message | [`0x86a37776…`](https://amoy.polygonscan.com/tx/0x86a377767d7ee3f30ed78ef9baa0ec5c1417065d5f858c4a7cdde8cf14852041) |
-| Gateway `callContract` for clone | [`0x7096635c…`](https://amoy.polygonscan.com/tx/0x7096635cbc73ebd10f5d1856416b4c554b083710c9528096772c61f842a616ca) |
-| Result | no Stellar approval; gas underfunded |
-| Fund this Amoy address | `0xE78078e3385a478AbCfCf08C47d0adB9D5D505a6` |
+| Clone-targeted relay | [`0xb3CB8892eBb2b2A4B2049B8cc5d62601FD5beF99`](https://amoy.polygonscan.com/address/0xb3CB8892eBb2b2A4B2049B8cc5d62601FD5beF99) |
+| Deploy relay | [`0x8d2f92cb…`](https://amoy.polygonscan.com/tx/0x8d2f92cbd1e5816244ea89055d093baf142e41d00e8c7b13d6f4be54a3e40fc2) |
+| Trust relay on clone | [`b66d1ffd…`](https://stellar.expert/explorer/testnet/tx/b66d1ffd6bad91e6d481897840de3e3e73e2d83a51c3998b2432d530248be1a5) |
+| Create market `dddd…` | [`e127f704…`](https://stellar.expert/explorer/testnet/tx/e127f7046f67159cbd5b6a4d3d554e1cd438e7fbc8bf62c954ba2993bfbe37d8) |
+| Split 5 USDC | [`bc3b13dc…`](https://stellar.expert/explorer/testnet/tx/bc3b13dc51d2944dcfa4f18849126049b5e0531270a7154dadc3d2521db86012) |
+| Relay result (atomic gas + gateway call) | [`0xee7b932a…`](https://amoy.polygonscan.com/tx/0xee7b932a92d004c7702a8d29c63dc9b1946b12138d996d9702520d94c2fa27a7) |
+| Axelar message | `0xee7b932a92d004c7702a8d29c63dc9b1946b12138d996d9702520d94c2fa27a7-3` |
+| Gateway approval | ledger [`6461293`](https://stellar.expert/explorer/testnet/ledger/6461293) |
+| Execute approved message | [`bdf6ffd0…`](https://stellar.expert/explorer/testnet/tx/bdf6ffd0a3c5901568f7c299404ea7b4f48ff688f1ab33822f758681fd9be794) |
+| Redeem 5 USDC | [`747d273f…`](https://stellar.expert/explorer/testnet/tx/747d273f200b2ed75635f10abe4040cb6bb64b7673d98d9c3e48a04c51058fb3) |
 
-The production message is already approved and does not need another gas
-payment. It needs either the production market to reach `end_time` or a retry
-of the approved execution path.
+The separate EOA gateway call that failed to produce a message is
+[`0xa382b4c3…`](https://amoy.polygonscan.com/tx/0xa382b4c3a7c382be90096562fd3709dd845de0626cc969402c4a4107975d5afd).
+It succeeded on Amoy and emitted the gateway event, but with no gas payment in
+that same transaction Axelar never created or approved a GMP message.
+
+Stellar testnet's relayer approved the message but did not submit an `execute`
+transaction. The execution above was invoked manually against the approved
+message. Production therefore needs a keeper that watches the gateway for
+`message_approved` events and calls `execute` on the destination after the
+market's `end_time`. Approval alone does not move funds.
 
 ### CLOB v5: official USDC migration (2026-12-26)
 

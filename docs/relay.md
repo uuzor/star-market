@@ -127,9 +127,29 @@ The relay deployment is
 A result relay transaction
 [`0xab09552e…`](https://amoy.polygonscan.com/tx/0xab09552ed7a4664336a0501bee7b3a7c686e2c6232a97e84c6afa71badaddc4b)
 produced Axelar message `0xab09552e…-3`, which the Stellar gateway approved at
-ledger 6459291. Its execution is time-gated until the market's `end_time`; a
-time-relaxed clone confirmed the Stellar resolve and redeem payout path with a
-live 5 USDC redemption.
+ledger 6459291. Its execution is time-gated until the market's `end_time`.
+
+### Gas payment and gateway call must be atomic
+
+The first clone attempt paid gas and called the gateway in two separate EOA
+transactions. Axelar never created a message for the gateway call, so the
+Stellar gateway never approved it. `GasService.pay_native_gas_for_contract_call`
+and `Gateway.call_contract` must execute in the same transaction; only a
+contract can batch them. Axelarscan's GMP API does not index Stellar messages,
+so an empty response there is not evidence that a message failed.
+
+A clone-targeted relay at `0xb3CB8892eBb2b2A4B2049B8cc5d62601FD5beF99` makes
+both calls atomically. Its message
+`0xee7b932a92d004c7702a8d29c63dc9b1946b12138d996d9702520d94c2fa27a7-3` was
+approved by the Stellar gateway at ledger 6461293, roughly 40 seconds after the
+Amoy transaction. The approved message was then executed into the clone,
+outcome 1 was applied, and 5 USDC was redeemed; collateral and supplies both
+ended at zero.
+
+Stellar testnet approved the message but did not submit the `execute`
+transaction. The production keeper must watch `message_approved` and call
+`execute` on the destination after `end_time`. Approval alone does not settle a
+market.
 
 ### v4: official-USDC CLOB v5 (2026-12-26)
 
