@@ -169,7 +169,7 @@ def main() -> None:
         print(json.dumps(report.as_dict(), indent=2))
         return
 
-    app = create_app(settings, engine, run_poller=True)
+    app = create_app(settings, engine, run_poller=settings.start_poller)
     import uvicorn
 
     uvicorn.run(app, host=args.host, port=args.port)
