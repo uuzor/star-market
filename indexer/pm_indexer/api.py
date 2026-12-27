@@ -159,19 +159,24 @@ def _settlement_stage(
     status: str,
     relay_tx: str | None,
     delivery_tx: str | None,
+    execution_tx: str | None = None,
 ) -> str:
     if market is not None:
         if market.resolved and delivery_tx:
             return "delivered"
         if market.resolved:
             return "resolved"
+        if execution_tx:
+            return "executed"
+        if status in {"approval_pending", "execution_pending"}:
+            return status
         if relay_tx:
             return "relayed"
         return status
     if status == "error":
         return "error"
-    if status == "relayed":
-        return "relayed"
+    if status in {"relayed", "approval_pending", "execution_pending", "executed"}:
+        return status
     if status in {"created", "ready"}:
         return "created"
     return "queued"
@@ -192,6 +197,8 @@ def _settlement_dict(
             request.stellar_tx if request else None
         )
         relay_tx = request.relay_tx if request else None
+        message_id = request.message_id if request else None
+        execution_tx = request.execution_tx if request else None
         delivery_tx = delivery_event.tx_hash if delivery_event else None
         resolve_tx = resolve_event.tx_hash if resolve_event else None
         settled_via = (
@@ -207,7 +214,9 @@ def _settlement_dict(
             "condition_id": condition_id,
             "question": (request.question or None) if request else None,
             "status": status,
-            "stage": _settlement_stage(market, status, relay_tx, delivery_tx),
+            "stage": _settlement_stage(
+                market, status, relay_tx, delivery_tx, execution_tx
+            ),
             "created_at": _iso(created_at or market.created_at),
             "close_at": market.close_at,
             "refund_after": market.refund_after,
@@ -215,6 +224,8 @@ def _settlement_dict(
             "creation_tx": creation_tx or None,
             "creation_ledger": creation_event.ledger if creation_event else None,
             "relay_tx": relay_tx,
+            "message_id": message_id,
+            "execution_tx": execution_tx,
             "delivery_tx": delivery_tx,
             "resolve_tx": resolve_tx,
             "settled_via": settled_via,
@@ -230,7 +241,9 @@ def _settlement_dict(
         "condition_id": request.condition_id,
         "question": request.question or None,
         "status": status,
-        "stage": _settlement_stage(None, status, request.relay_tx, None),
+        "stage": _settlement_stage(
+            None, status, request.relay_tx, None, request.execution_tx
+        ),
         "created_at": _iso(request.created_at),
         "close_at": request.close_at,
         "refund_after": request.refund_after,
@@ -238,6 +251,8 @@ def _settlement_dict(
         "creation_tx": request.stellar_tx,
         "creation_ledger": None,
         "relay_tx": request.relay_tx,
+        "message_id": request.message_id,
+        "execution_tx": request.execution_tx,
         "delivery_tx": None,
         "resolve_tx": None,
         "settled_via": None,

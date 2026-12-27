@@ -15,7 +15,15 @@ from .keeper import PolymarketMarket, normalize_condition_id
 from .models import CuratorRequest
 
 CONDITION_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]{64})$")
-ACTIVE_QUEUE_STATUSES = ("queued", "created", "ready", "error")
+ACTIVE_QUEUE_STATUSES = (
+    "queued",
+    "created",
+    "ready",
+    "relayed",
+    "approval_pending",
+    "execution_pending",
+    "error",
+)
 
 
 class CuratorError(ValueError):
@@ -309,7 +317,7 @@ class CuratorQueue:
                     note=note,
                 )
                 session.add(row)
-            elif row.status not in {"created", "ready", "relayed"}:
+            elif row.status not in {"created", "ready", "relayed", "executed"}:
                 row.status = "queued"
                 row.error = None
                 row.note = note or row.note
@@ -341,8 +349,15 @@ class CuratorQueue:
                     row.stellar_tx = result.stellar_tx
                 if result.relay_tx:
                     row.relay_tx = result.relay_tx
-                if result.status == "relayed":
-                    row.status = "relayed"
+                if getattr(result, "message_id", None):
+                    row.message_id = result.message_id
+                if getattr(result, "execution_tx", None):
+                    row.execution_tx = result.execution_tx
+                if result.status in {"relayed", "approval_pending", "execution_pending"}:
+                    row.status = result.status
+                    row.error = result.error
+                elif result.status == "executed":
+                    row.status = "executed"
                     row.error = None
                 elif result.status == "ready":
                     row.status = "ready"
@@ -352,7 +367,14 @@ class CuratorQueue:
                     row.error = None
                 elif result.status == "skipped":
                     state = store.get(cid)
-                    row.status = "created" if state and state.stellar_created else "queued"
+                    if state and state.executed:
+                        row.status = "executed"
+                    elif state and state.relayed:
+                        row.status = "relayed"
+                    elif state and state.stellar_created:
+                        row.status = "created"
+                    else:
+                        row.status = "queued"
                     row.error = result.error
                 elif result.status == "error":
                     row.status = "error"
@@ -378,6 +400,8 @@ class CuratorQueue:
             "refund_after": row.refund_after,
             "stellar_tx": row.stellar_tx,
             "relay_tx": row.relay_tx,
+            "message_id": row.message_id,
+            "execution_tx": row.execution_tx,
             "error": row.error,
             "created_at": row.created_at.isoformat() if row.created_at else None,
             "updated_at": row.updated_at.isoformat() if row.updated_at else None,

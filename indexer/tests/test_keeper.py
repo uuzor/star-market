@@ -8,13 +8,18 @@ from pm_indexer.keeper import (
     Keeper,
     KeeperStore,
     PolymarketMarket,
+    CONTRACT_CALL_TOPIC,
+    RESULT_RELAYED_TOPIC,
+    RelayMessage,
     StellarCurator,
+    decode_relay_message,
 )
 from tests.helpers import MARKET_ID
 
 NOW = 1_700_000_000
 CID = "0x" + MARKET_ID
 VALID_END = datetime.fromtimestamp(NOW + 3 * 24 * 60 * 60, tz=timezone.utc)
+PAYLOAD = b"\x02" + bytes.fromhex(MARKET_ID) + b"\x02\x00" + (NOW + 1).to_bytes(8, "big")
 
 
 class FakeMetadata:
@@ -39,6 +44,9 @@ class FakeRelay:
         self.supported_conditions: set[str] | None = None
         self.registered_calls: list[str] = []
         self.relay_calls: list[str] = []
+        self.message_calls: list[tuple[str, str | None]] = []
+        self.payload = PAYLOAD
+        self.outcome = 0
 
     def supported(self, condition_id: str) -> bool:
         if self.supported_conditions is None:
@@ -59,7 +67,18 @@ class FakeRelay:
     def relay(self, condition_id: str) -> str:
         self.relay_calls.append(condition_id)
         self.is_relayed = True
-        return "relay-result-tx"
+        return "0xrelay-result-tx"
+
+    def message(self, condition_id: str, tx_hash: str | None = None) -> RelayMessage:
+        self.message_calls.append((condition_id, tx_hash))
+        return RelayMessage(
+            condition_id=condition_id,
+            outcome=self.outcome,
+            payload=self.payload,
+            message_id="0xrelay-result-tx-3",
+            source_chain="polygon-sepolia",
+            source_address="0xRelay",
+        )
 
 
 class FakeCTF:
@@ -74,7 +93,9 @@ class FakeStellar:
     def __init__(self) -> None:
         self.is_created = False
         self.create_calls: list[tuple[str, int, int, int, int]] = []
+        self.execute_calls: list[tuple[str, str, str, bytes]] = []
         self.fail: Exception | None = None
+        self.execute_fail: Exception | None = None
 
     def exists(self, condition_id: str) -> bool:
         return self.is_created
@@ -97,6 +118,34 @@ class FakeStellar:
         self.is_created = True
         return "stellar-create-tx"
 
+    def execute(
+        self,
+        source_chain: str,
+        message_id: str,
+        source_address: str,
+        payload: bytes,
+    ) -> str:
+        if self.execute_fail is not None:
+            raise self.execute_fail
+        self.execute_calls.append((source_chain, message_id, source_address, payload))
+        return "stellar-execute-tx"
+
+
+class FakeGateway:
+    def __init__(self) -> None:
+        self.approved_value = False
+        self.executed_value = False
+        self.approved_calls: list[RelayMessage] = []
+        self.executed_calls: list[RelayMessage] = []
+
+    def approved(self, message: RelayMessage) -> bool:
+        self.approved_calls.append(message)
+        return self.approved_value
+
+    def executed(self, message: RelayMessage) -> bool:
+        self.executed_calls.append(message)
+        return self.executed_value
+
 
 class FakeAlerts:
     def __init__(self) -> None:
@@ -114,6 +163,7 @@ def _keeper(
     ctf=None,
     stellar=None,
     alerts=None,
+    gateway=None,
     now=NOW,
 ):
     return Keeper(
@@ -123,6 +173,7 @@ def _keeper(
         stellar=stellar or FakeStellar(),
         alerts=alerts or FakeAlerts(),
         store=KeeperStore(tmp_path / "keeper.json"),
+        gateway=gateway,
         close_buffer=3600,
         refund_grace=7 * 24 * 60 * 60,
         min_close_delay=24 * 60 * 60,
@@ -179,9 +230,163 @@ def test_relays_resolved_ctf_result(tmp_path) -> None:
     result = keeper.run_once([CID])[0]
 
     assert result.status == "relayed"
-    assert result.relay_tx == "relay-result-tx"
+    assert result.relay_tx == "0xrelay-result-tx"
     assert relay.relay_calls == [CID]
     assert alerts.events[0][0] == "market_relayed"
+
+
+def test_waits_for_axelar_approval_then_executes(tmp_path) -> None:
+    relay = FakeRelay()
+    stellar = FakeStellar()
+    gateway = FakeGateway()
+    alerts = FakeAlerts()
+    keeper = _keeper(
+        tmp_path,
+        relay=relay,
+        stellar=stellar,
+        ctf=FakeCTF(outcome=0),
+        gateway=gateway,
+        alerts=alerts,
+    )
+
+    keeper.run_once([CID])
+    keeper.clock = lambda: int(VALID_END.timestamp())
+
+    pending = keeper.run_once([CID])[0]
+    assert pending.status == "approval_pending"
+    assert pending.message_id == "0xrelay-result-tx-3"
+    assert stellar.execute_calls == []
+    assert relay.message_calls == [(CID, "0xrelay-result-tx")]
+
+    gateway.approved_value = True
+    executed = keeper.run_once([CID])[0]
+    assert executed.status == "executed"
+    assert executed.execution_tx == "stellar-execute-tx"
+    assert stellar.execute_calls == [
+        ("polygon-sepolia", "0xrelay-result-tx-3", "0xRelay", PAYLOAD)
+    ]
+    assert alerts.events[-1][0] == "market_executed"
+
+    again = keeper.run_once([CID])[0]
+    assert again.status == "executed"
+    assert len(stellar.execute_calls) == 1
+    state = keeper.store.get(CID)
+    assert state is not None and state.executed is True
+
+
+def test_marks_executed_when_gateway_already_executed(tmp_path) -> None:
+    relay = FakeRelay()
+    relay.is_registered = True
+    relay.is_relayed = True
+    stellar = FakeStellar()
+    stellar.is_created = True
+    gateway = FakeGateway()
+    gateway.executed_value = True
+    keeper = _keeper(
+        tmp_path, relay=relay, stellar=stellar, gateway=gateway
+    )
+
+    result = keeper.run_once([CID])[0]
+
+    assert result.status == "executed"
+    assert stellar.execute_calls == []
+    state = keeper.store.get(CID)
+    assert state is not None and state.executed is True
+
+
+def test_waits_for_stellar_end_time_after_approval(tmp_path) -> None:
+    relay = FakeRelay()
+    stellar = FakeStellar()
+    gateway = FakeGateway()
+    gateway.approved_value = True
+    keeper = _keeper(
+        tmp_path,
+        relay=relay,
+        stellar=stellar,
+        ctf=FakeCTF(outcome=0),
+        gateway=gateway,
+    )
+
+    keeper.run_once([CID])
+    state = keeper.store.get(CID)
+    assert state is not None
+    state.relayed = True
+    state.relay_tx = "0xrelay-result-tx"
+    keeper.store.put(state)
+    keeper.clock = lambda: int(VALID_END.timestamp()) - 1
+
+    result = keeper.run_once([CID])[0]
+
+    assert result.status == "execution_pending"
+    assert stellar.execute_calls == []
+
+
+def test_does_not_execute_after_refund_window_opens(tmp_path) -> None:
+    relay = FakeRelay()
+    stellar = FakeStellar()
+    gateway = FakeGateway()
+    gateway.approved_value = True
+    keeper = _keeper(
+        tmp_path,
+        relay=relay,
+        stellar=stellar,
+        ctf=FakeCTF(outcome=0),
+        gateway=gateway,
+    )
+
+    keeper.run_once([CID])
+    state = keeper.store.get(CID)
+    assert state is not None
+    state.relayed = True
+    state.relay_tx = "0xrelay-result-tx"
+    keeper.store.put(state)
+    keeper.clock = lambda: state.refund_after
+
+    result = keeper.run_once([CID])[0]
+
+    assert result.status == "skipped"
+    assert "refund window" in (result.error or "")
+    assert stellar.execute_calls == []
+
+
+def test_decodes_payload_and_message_id_from_relay_receipt() -> None:
+    from eth_abi import encode
+
+    tx_hash = "0x" + "ab" * 32
+    receipt = {
+        "logs": [
+            {
+                "address": "0xRelay",
+                "topics": [
+                    RESULT_RELAYED_TOPIC,
+                    "0x" + MARKET_ID,
+                    "0x" + "0" * 63 + "0",
+                    "0x" + "11" * 32,
+                ],
+                "data": "0x" + encode(["bytes"], [PAYLOAD]).hex(),
+                "logIndex": 4,
+            },
+            {
+                "address": "0xGateway",
+                "topics": [
+                    CONTRACT_CALL_TOPIC,
+                    "0x" + "22" * 32,
+                    "0x" + "33" * 32,
+                ],
+                "data": "0x",
+                "logIndex": 3,
+            },
+        ]
+    }
+
+    message = decode_relay_message(
+        CID, tx_hash, receipt, "0xRelay", "0xGateway", "polygon-sepolia"
+    )
+
+    assert message.payload == PAYLOAD
+    assert message.outcome == 0
+    assert message.message_id == f"{tx_hash}-3"
+    assert message.source_address == "0xRelay"
 
 
 def test_relays_result_after_gamma_closes(tmp_path) -> None:
@@ -368,6 +573,80 @@ def test_stellar_curator_builds_create_market_call() -> None:
     assert json.loads(params[5])["bytes"] == "11" * 32
     assert json.loads(params[6])["string"] == "ipfs://market"
     assert source == key.public_key and signer == key
+
+
+def test_stellar_curator_builds_execute_call() -> None:
+    from stellar_sdk import Keypair
+
+    key = Keypair.random()
+    calls = []
+
+    class FakeAssembled:
+        def sign_and_submit(self):
+            return "submitted"
+
+    class FakeClient:
+        def invoke(self, fn, params, source=None, signer=None):
+            calls.append((fn, [p.to_json() for p in params]))
+            return FakeAssembled()
+
+    curator = StellarCurator(
+        "C" * 56,
+        "https://rpc.example",
+        "Test SDF Network ; September 2015",
+        key.secret,
+        view=object(),
+        client=FakeClient(),
+    )
+
+    tx = curator.execute("polygon-sepolia", "0xabc-3", "0xRelay", PAYLOAD)
+
+    assert tx == "submitted"
+    assert calls[0][0] == "execute"
+    params = [__import__("json").loads(value) for value in calls[0][1]]
+    assert params[0]["string"] == "polygon-sepolia"
+    assert params[1]["string"] == "0xabc-3"
+    assert params[2]["string"] == "0xRelay"
+    assert params[3]["bytes"] == PAYLOAD.hex()
+
+
+def test_axelar_gateway_queries_approval_and_execution() -> None:
+    from pm_indexer.keeper import AxelarGateway
+
+    calls = []
+
+    class FakeView:
+        def query(self, function, params):
+            calls.append((function, params))
+            return function == "is_message_approved"
+
+    message = RelayMessage(
+        condition_id=CID,
+        outcome=0,
+        payload=PAYLOAD,
+        message_id="0xabc-3",
+        source_chain="polygon-sepolia",
+        source_address="0xRelay",
+    )
+    gateway = AxelarGateway(
+        "CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR",
+        "https://rpc.example",
+        "passphrase",
+        "CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR",
+        view=FakeView(),
+    )
+
+    assert gateway.approved(message) is True
+    assert gateway.executed(message) is False
+    function, params = calls[0]
+    assert function == "is_message_approved"
+    values = [__import__("json").loads(p.to_json()) for p in params]
+    assert values[0]["string"] == "polygon-sepolia"
+    assert values[1]["string"] == "0xabc-3"
+    assert values[2]["string"] == "0xRelay"
+    assert values[3]["address"] == "CAYNISV7JNHHOLIWS25GLCIQSCU2DVGCT2SZM6LI6MVIZHYFSA2WO3BR"
+    assert values[4]["bytes"] == message.payload_hash.hex()
+    assert calls[1][0] == "is_message_executed"
 
 
 def test_does_not_relay_result_before_end_time(tmp_path) -> None:

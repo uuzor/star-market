@@ -147,9 +147,11 @@ outcome 1 was applied, and 5 USDC was redeemed; collateral and supplies both
 ended at zero.
 
 Stellar testnet approved the message but did not submit the `execute`
-transaction. The production keeper must watch `message_approved` and call
-`execute` on the destination after `end_time`. Approval alone does not settle a
-market.
+transaction. The keeper now watches the gateway's `is_message_approved` view,
+stores the Axelar message id and payload, and calls `execute` on the
+destination after `end_time`. Approval alone does not settle a market; delivery
+is the separate `execute` call. The keeper stops attempting delivery once
+`refund_after` opens.
 
 ### v4: official-USDC CLOB v5 (2026-12-26)
 

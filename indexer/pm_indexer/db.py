@@ -39,6 +39,10 @@ def _add_missing_columns(engine: Engine) -> None:
         "complete_sets": {
             "order_ids": "JSON",
         },
+        "curator_requests": {
+            "message_id": "VARCHAR(128)",
+            "execution_tx": "VARCHAR(64)",
+        },
     }
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())

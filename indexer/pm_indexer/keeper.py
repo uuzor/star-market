@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
+from eth_abi import decode as abi_decode
 from eth_account import Account
 from stellar_sdk import Keypair
 from stellar_sdk.contract import ContractClient
@@ -24,7 +25,21 @@ log = logging.getLogger(__name__)
 CTF_SYSTEM = 0
 VOID_OUTCOME = 255
 
+RESULT_RELAYED_TOPIC = "0x" + Web3.keccak(
+    text="ResultRelayed(bytes32,uint8,bytes,address)"
+).hex()
+CONTRACT_CALL_TOPIC = "0x" + Web3.keccak(
+    text="ContractCall(address,string,string,bytes32,bytes)"
+).hex()
+
 RELAY_ABI = [
+    {
+        "inputs": [],
+        "name": "gateway",
+        "outputs": [{"internalType": "address", "name": "", "type": "address"}],
+        "stateMutability": "view",
+        "type": "function",
+    },
     {
         "inputs": [{"internalType": "bytes32", "name": "marketId", "type": "bytes32"}],
         "name": "relayed",
@@ -106,6 +121,84 @@ def normalize_condition_id(value: str) -> str:
 
 def bytes32(value: str) -> bytes:
     return bytes.fromhex(normalize_condition_id(value)[2:])
+
+
+@dataclass(frozen=True)
+class RelayMessage:
+    condition_id: str
+    outcome: int
+    payload: bytes
+    message_id: str
+    source_chain: str
+    source_address: str
+
+    @property
+    def payload_hash(self) -> bytes:
+        return Web3.keccak(self.payload)
+
+
+def _hex_value(value: Any) -> str:
+    if isinstance(value, bytes):
+        return "0x" + value.hex()
+    text = str(value)
+    return text if text.startswith("0x") else "0x" + text
+
+
+def decode_relay_message(
+    condition_id: str,
+    tx_hash: str,
+    receipt: Any,
+    relay_address: str,
+    gateway_address: str,
+    source_chain: str,
+) -> RelayMessage:
+    """Decode the 43-byte payload and Axelar message id from a relay receipt.
+
+    The EVM gateway's message id is ``txHash-logIndex`` of its ``ContractCall``
+    log. The payload comes from the relay's ``ResultRelayed`` log.
+    """
+    cid = normalize_condition_id(condition_id)
+    expected_market = cid[2:].lower()
+    source_address = relay_address
+    relay_address = relay_address.lower()
+    gateway_address = gateway_address.lower()
+    payload: bytes | None = None
+    outcome: int | None = None
+
+    for log in receipt["logs"]:
+        if str(log["address"]).lower() != relay_address:
+            continue
+        topics = [_hex_value(topic).lower() for topic in log.get("topics", [])]
+        if not topics or topics[0] != RESULT_RELAYED_TOPIC:
+            continue
+        if len(topics) < 3 or topics[1][-64:] != expected_market:
+            continue
+        data = _hex_value(log.get("data", "0x"))
+        payload = abi_decode(["bytes"], bytes.fromhex(data[2:]))[0]
+        outcome = int(topics[2], 16)
+
+    if payload is None or outcome is None:
+        raise ValueError(f"ResultRelayed log not found for {cid} in {tx_hash}")
+
+    gateway_log_index = None
+    for log in receipt["logs"]:
+        if str(log["address"]).lower() != gateway_address:
+            continue
+        topics = [_hex_value(topic).lower() for topic in log.get("topics", [])]
+        if topics and topics[0] == CONTRACT_CALL_TOPIC:
+            gateway_log_index = int(log["logIndex"])
+
+    if gateway_log_index is None:
+        raise ValueError(f"Axelar ContractCall log not found in {tx_hash}")
+
+    return RelayMessage(
+        condition_id=cid,
+        outcome=outcome,
+        payload=payload,
+        message_id=f"{tx_hash}-{gateway_log_index}",
+        source_chain=source_chain,
+        source_address=source_address,
+    )
 
 
 def _bool(value: Any) -> bool:
@@ -247,6 +340,8 @@ class RelayService(Protocol):
 
     def relay(self, condition_id: str) -> str: ...
 
+    def message(self, condition_id: str, tx_hash: str | None = None) -> RelayMessage: ...
+
 
 class ConditionalTokensReader(Protocol):
     def outcome(self, condition_id: str) -> int | None: ...
@@ -265,6 +360,20 @@ class StellarMarketService(Protocol):
         metadata_hash: bytes = b"",
         metadata_uri: str = "",
     ) -> str: ...
+
+    def execute(
+        self,
+        source_chain: str,
+        message_id: str,
+        source_address: str,
+        payload: bytes,
+    ) -> str: ...
+
+
+class GatewayService(Protocol):
+    def approved(self, message: RelayMessage) -> bool: ...
+
+    def executed(self, message: RelayMessage) -> bool: ...
 
 
 class AlertSink(Protocol):
@@ -285,6 +394,14 @@ class KeeperMarket:
     stellar_created: bool = False
     relay_registered: bool = False
     relayed: bool = False
+    relay_tx: str = ""
+    relay_message_id: str = ""
+    relay_source_chain: str = ""
+    relay_source_address: str = ""
+    relay_payload: str = ""
+    relay_outcome: int = 0
+    execution_tx: str = ""
+    executed: bool = False
     attempts: int = 0
     next_attempt_at: int = 0
     last_error: str | None = None
@@ -361,6 +478,8 @@ class KeeperResult:
     refund_after: int | None = None
     stellar_tx: str | None = None
     relay_tx: str | None = None
+    message_id: str | None = None
+    execution_tx: str | None = None
     error: str | None = None
 
 
@@ -377,6 +496,7 @@ class Keeper:
         stellar: StellarMarketService,
         alerts: AlertSink,
         store: KeeperStore,
+        gateway: GatewayService | None = None,
         close_buffer: int = 3600,
         refund_grace: int = 7 * 24 * 60 * 60,
         min_close_delay: int = 24 * 60 * 60,
@@ -390,6 +510,7 @@ class Keeper:
         self.stellar = stellar
         self.alerts = alerts
         self.store = store
+        self.gateway = gateway
         self.close_buffer = close_buffer
         self.refund_grace = refund_grace
         self.min_close_delay = min_close_delay
@@ -551,7 +672,26 @@ class Keeper:
                         )
                     relay_tx = self.relay.relay(cid)
                     state.relayed = True
+                    state.relay_tx = relay_tx
+                    self.store.put(state)
                     relayed_now = True
+                    if self.gateway is not None:
+                        self._remember_message(
+                            state, self.relay.message(cid, relay_tx)
+                        )
+
+        if relayed_now:
+            self.alerts.send(
+                "market_relayed",
+                {
+                    "condition_id": cid,
+                    "stellar_market_id": state.stellar_market_id,
+                    "tx": relay_tx,
+                },
+            )
+
+        if self.gateway is not None and state.relayed:
+            return self._settle(cid, state, now)
 
         state.attempts = 0
         state.next_attempt_at = 0
@@ -563,15 +703,6 @@ class Keeper:
             status = "created"
         if relay_tx and relayed_now:
             status = "relayed"
-        if relayed_now:
-            self.alerts.send(
-                "market_relayed",
-                {
-                    "condition_id": cid,
-                    "stellar_market_id": state.stellar_market_id,
-                    "tx": relay_tx,
-                },
-            )
         return KeeperResult(
             cid,
             status,
@@ -579,6 +710,121 @@ class Keeper:
             refund_after=state.refund_after,
             stellar_tx=stellar_tx,
             relay_tx=relay_tx,
+        )
+
+    @staticmethod
+    def _remember_message(state: KeeperMarket, message: RelayMessage) -> None:
+        state.relay_message_id = message.message_id
+        state.relay_source_chain = message.source_chain
+        state.relay_source_address = message.source_address
+        state.relay_payload = message.payload.hex()
+        state.relay_outcome = message.outcome
+
+    def _message_for(self, cid: str, state: KeeperMarket) -> RelayMessage:
+        if (
+            state.relay_message_id
+            and state.relay_source_chain
+            and state.relay_source_address
+            and state.relay_payload
+        ):
+            return RelayMessage(
+                condition_id=cid,
+                outcome=state.relay_outcome,
+                payload=bytes.fromhex(state.relay_payload),
+                message_id=state.relay_message_id,
+                source_chain=state.relay_source_chain,
+                source_address=state.relay_source_address,
+            )
+        message = self.relay.message(cid, state.relay_tx or None)
+        if not state.relay_tx:
+            state.relay_tx = message.message_id.rsplit("-", 1)[0]
+        self._remember_message(state, message)
+        self.store.put(state)
+        return message
+
+    def _settle(self, cid: str, state: KeeperMarket, now: int) -> KeeperResult:
+        if state.executed:
+            return KeeperResult(
+                cid,
+                "executed",
+                close_at=state.close_at,
+                refund_after=state.refund_after,
+                message_id=state.relay_message_id,
+                execution_tx=state.execution_tx,
+            )
+
+        if self.gateway is None:
+            raise KeeperSkip("Axelar gateway is not configured")
+
+        message = self._message_for(cid, state)
+        if self.gateway.executed(message):
+            state.executed = True
+            self.store.put(state)
+            return KeeperResult(
+                cid,
+                "executed",
+                close_at=state.close_at,
+                refund_after=state.refund_after,
+                message_id=state.relay_message_id,
+                execution_tx=state.execution_tx,
+            )
+
+        state.attempts = 0
+        state.next_attempt_at = 0
+        state.last_error = None
+
+        if not self.gateway.approved(message):
+            self.store.put(state)
+            return KeeperResult(
+                cid,
+                "approval_pending",
+                close_at=state.close_at,
+                refund_after=state.refund_after,
+                message_id=state.relay_message_id,
+                error="waiting for Axelar gateway approval",
+            )
+
+        if now < state.end_time:
+            self.store.put(state)
+            return KeeperResult(
+                cid,
+                "execution_pending",
+                close_at=state.close_at,
+                refund_after=state.refund_after,
+                message_id=state.relay_message_id,
+                error="approved; waiting for Stellar end_time",
+            )
+
+        if now >= state.refund_after:
+            raise KeeperSkip(
+                "refund window is open; approved result was not executed"
+            )
+
+        execution_tx = self.stellar.execute(
+            message.source_chain,
+            message.message_id,
+            message.source_address,
+            message.payload,
+        )
+        state.executed = True
+        state.execution_tx = execution_tx
+        self.store.put(state)
+        self.alerts.send(
+            "market_executed",
+            {
+                "condition_id": cid,
+                "stellar_market_id": state.stellar_market_id,
+                "message_id": message.message_id,
+                "tx": execution_tx,
+            },
+        )
+        return KeeperResult(
+            cid,
+            "executed",
+            close_at=state.close_at,
+            refund_after=state.refund_after,
+            message_id=state.relay_message_id,
+            execution_tx=execution_tx,
         )
 
     def _fail(self, cid: str, exc: Exception) -> KeeperResult:
@@ -620,6 +866,8 @@ class Web3Relay:
         private_key: str,
         relay_gas_wei: int = 10_000_000_000_000_000,
         receipt_timeout: int = 180,
+        source_chain: str = "polygon-sepolia",
+        relay_start_block: int = 0,
     ) -> None:
         self.w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 30}))
         self.account = Account.from_key(private_key)
@@ -631,6 +879,15 @@ class Web3Relay:
         )
         self.relay_gas_wei = relay_gas_wei
         self.receipt_timeout = receipt_timeout
+        self.source_chain = source_chain
+        self.relay_start_block = relay_start_block
+        self._gateway_address: str | None = None
+
+    @property
+    def gateway_address(self) -> str:
+        if self._gateway_address is None:
+            self._gateway_address = str(self.relay.functions.gateway().call())
+        return self._gateway_address
 
     def registered(self, condition_id: str) -> bool:
         return bool(self.relay.functions.markets(bytes32(condition_id)).call()[2])
@@ -652,6 +909,32 @@ class Web3Relay:
         return self._send(
             self.relay.functions.relayResult(bytes32(condition_id)),
             value=self.relay_gas_wei,
+        )
+
+    def message(self, condition_id: str, tx_hash: str | None = None) -> RelayMessage:
+        if tx_hash is None:
+            logs = self.w3.eth.get_logs(
+                {
+                    "fromBlock": self.relay_start_block,
+                    "toBlock": "latest",
+                    "address": self.relay.address,
+                    "topics": [
+                        RESULT_RELAYED_TOPIC,
+                        "0x" + normalize_condition_id(condition_id)[2:],
+                    ],
+                }
+            )
+            if not logs:
+                raise LookupError(f"no ResultRelayed log for {condition_id}")
+            tx_hash = _hex_value(logs[-1]["transactionHash"])
+        receipt = self.w3.eth.get_transaction_receipt(tx_hash)
+        return decode_relay_message(
+            condition_id,
+            tx_hash,
+            receipt,
+            self.relay.address,
+            self.gateway_address,
+            self.source_chain,
         )
 
     def _send(self, function, value: int = 0) -> str:
@@ -676,7 +959,7 @@ class Web3Relay:
         status = receipt.get("status") if isinstance(receipt, dict) else receipt.status
         if status != 1:
             raise RuntimeError(f"transaction reverted: {tx_hash.hex()}")
-        return tx_hash.hex()
+        return "0x" + tx_hash.hex()
 
     def outcome(self, condition_id: str) -> int | None:
         cid = bytes32(condition_id)
@@ -754,6 +1037,62 @@ class StellarCurator:
         result = assembled.sign_and_submit()
         return submitted_tx_hash(assembled, result)
 
+    def execute(
+        self,
+        source_chain: str,
+        message_id: str,
+        source_address: str,
+        payload: bytes,
+    ) -> str:
+        params = [
+            SCVal.from_json_dict({"string": source_chain}),
+            SCVal.from_json_dict({"string": message_id}),
+            SCVal.from_json_dict({"string": source_address}),
+            SCVal.from_json_dict({"bytes": payload.hex()}),
+        ]
+        assembled = self.client.invoke(
+            "execute",
+            params,
+            source=self.keypair.public_key,
+            signer=self.keypair,
+        )
+        result = assembled.sign_and_submit()
+        return submitted_tx_hash(assembled, result)
+
+
+class AxelarGateway:
+    """Reads Axelar GMP approval state from the Stellar gateway."""
+
+    def __init__(
+        self,
+        gateway_id: str,
+        rpc_url: str,
+        network_passphrase: str,
+        destination_contract_id: str,
+        view: SorobanViewClient | None = None,
+    ) -> None:
+        self.destination_contract_id = destination_contract_id
+        self.view = view or SorobanViewClient(
+            gateway_id, rpc_url, network_passphrase
+        )
+
+    def approved(self, message: RelayMessage) -> bool:
+        params = [
+            SCVal.from_json_dict({"string": message.source_chain}),
+            SCVal.from_json_dict({"string": message.message_id}),
+            SCVal.from_json_dict({"string": message.source_address}),
+            SCVal.from_json_dict({"address": self.destination_contract_id}),
+            SCVal.from_json_dict({"bytes": message.payload_hash.hex()}),
+        ]
+        return bool(self.view.query("is_message_approved", params))
+
+    def executed(self, message: RelayMessage) -> bool:
+        params = [
+            SCVal.from_json_dict({"string": message.source_chain}),
+            SCVal.from_json_dict({"string": message.message_id}),
+        ]
+        return bool(self.view.query("is_message_executed", params))
+
 
 def _metadata_hash(market: PolymarketMarket) -> str:
     import hashlib
@@ -778,12 +1117,20 @@ def build_keeper(settings: Settings, dry_run: bool = False) -> Keeper:
         settings.ctf_address,
         settings.keeper_evm_private_key or "",
         settings.keeper_relay_gas_wei,
+        source_chain=settings.axelar_source_chain,
+        relay_start_block=settings.relay_start_block,
     )
     stellar = StellarCurator(
         settings.clob_contract_id,
         settings.soroban_rpc_url,
         settings.stellar_network_passphrase,
         settings.keeper_stellar_secret or "",
+    )
+    gateway = AxelarGateway(
+        settings.axelar_gateway_id,
+        settings.soroban_rpc_url,
+        settings.stellar_network_passphrase,
+        settings.clob_contract_id,
     )
     return Keeper(
         metadata=GammaMetadataSource(settings.gamma_api_url),
@@ -792,6 +1139,7 @@ def build_keeper(settings: Settings, dry_run: bool = False) -> Keeper:
         stellar=stellar,
         alerts=WebhookAlertSink(settings.keeper_alert_webhook),
         store=KeeperStore(settings.keeper_state_path),
+        gateway=gateway,
         close_buffer=settings.keeper_close_buffer,
         refund_grace=settings.keeper_refund_grace,
         min_close_delay=settings.keeper_min_close_delay,

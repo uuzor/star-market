@@ -236,9 +236,11 @@ that same transaction Axelar never created or approved a GMP message.
 
 Stellar testnet's relayer approved the message but did not submit an `execute`
 transaction. The execution above was invoked manually against the approved
-message. Production therefore needs a keeper that watches the gateway for
-`message_approved` events and calls `execute` on the destination after the
-market's `end_time`. Approval alone does not move funds.
+message. The keeper now closes that gap: after `relayResult` it records the
+Axelar message id and payload, polls the gateway's `is_message_approved` view,
+and calls `execute` on the destination after the market's `end_time`. Approval
+alone does not move funds; the keeper skips `execute` after `refund_after` so
+the refund path stays available.
 
 ### CLOB v5: official USDC migration (2026-12-26)
 

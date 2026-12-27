@@ -49,6 +49,9 @@ class Settings:
     polygon_rpc_url: str = ""
     relay_address: str = ""
     ctf_address: str = ""
+    axelar_gateway_id: str = ""
+    axelar_source_chain: str = ""
+    relay_start_block: int = 0
     keeper_evm_private_key: str | None = field(default=None, repr=False)
     keeper_stellar_secret: str | None = field(default=None, repr=False)
     keeper_state_path: str = "./keeper-state.json"
@@ -123,6 +126,13 @@ class Settings:
             polygon_rpc_url=os.getenv("POLYGON_RPC_URL", "").strip(),
             relay_address=os.getenv("RELAY_ADDRESS", "").strip(),
             ctf_address=os.getenv("CTF_ADDRESS", "").strip(),
+            axelar_gateway_id=os.getenv("AXELAR_GATEWAY_ID", "").strip(),
+            axelar_source_chain=os.getenv(
+                "AXELAR_SOURCE_CHAIN", "polygon-sepolia"
+            ).strip(),
+            relay_start_block=max(
+                0, int(os.getenv("RELAY_START_BLOCK", "0"))
+            ),
             keeper_evm_private_key=(
                 os.getenv("KEEPER_EVM_PRIVATE_KEY", "").strip()
                 or os.getenv("EVM_PRIVATE_KEY", "").strip()
@@ -197,6 +207,8 @@ class Settings:
             ("POLYGON_RPC_URL", self.polygon_rpc_url),
             ("RELAY_ADDRESS", self.relay_address),
             ("CTF_ADDRESS", self.ctf_address),
+            ("AXELAR_GATEWAY_ID", self.axelar_gateway_id),
+            ("AXELAR_SOURCE_CHAIN", self.axelar_source_chain),
             ("KEEPER_EVM_PRIVATE_KEY", self.keeper_evm_private_key),
             ("KEEPER_STELLAR_SECRET", self.keeper_stellar_secret),
         ):

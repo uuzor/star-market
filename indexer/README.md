@@ -106,6 +106,9 @@ of advancing the same cursor.
 | `POLYGON_RPC_URL` | Polygon RPC for the relay, CTF reads, and keeper writes |
 | `RELAY_ADDRESS` | Deployed `PolymarketResultRelay` |
 | `CTF_ADDRESS` | Conditional Tokens contract |
+| `AXELAR_GATEWAY_ID` | Stellar Axelar gateway used to confirm `message_approved` |
+| `AXELAR_SOURCE_CHAIN` | Axelar chain key for the EVM source (`polygon` or `polygon-sepolia`) |
+| `RELAY_START_BLOCK` | First block scanned when recovering a relay receipt |
 | `KEEPER_EVM_PRIVATE_KEY` | Dedicated Polygon keeper account |
 | `KEEPER_STELLAR_SECRET` | Dedicated Stellar CLOB owner account |
 | `KEEPER_CONDITION_IDS` | Comma-separated Polymarket condition IDs |
@@ -218,7 +221,10 @@ Gamma conditionId
    ├─ create CLOB market on Stellar (close_at, refund_after)
    ├─ register the CTF condition on the Polygon relay
    ├─ watch CTF payoutDenominator / payoutNumerators
-   └─ relayResult on Polygon → Axelar → CLOB execute
+   ├─ relayResult on Polygon (Axelar GMP message)
+   ├─ read the message id and 43-byte payload from the relay receipt
+   ├─ poll the Axelar gateway for message_approved
+   └─ call the CLOB execute automatically
 ```
 
 Run one pass or follow:
@@ -247,7 +253,17 @@ Rules:
 - `refund_after = endDate + KEEPER_REFUND_GRACE_SECONDS`; the CLOB requires at
   least 7 days.
 - Creates the Stellar market first, then registers the Polygon relay market.
-- Relays only after `close_at`, and never after the refund window opens.
+- Relays only after the Stellar `end_time`, and never after the refund window
+  opens.
+- After relay, stores the Axelar message id, source chain/address, and payload in
+  `keeper-state.json`. If state is lost, it recovers the `ResultRelayed` receipt
+  from Polygon logs starting at `RELAY_START_BLOCK`.
+- Polls the Stellar gateway `is_message_approved` view. It reports
+  `approval_pending` until the message is approved, then `execution_pending`
+  until `end_time`, then calls `execute` on the CLOB. `is_message_executed`
+  prevents duplicate delivery after a restart.
+- A result that is not delivered before `refund_after` is reported as skipped;
+  refunds remain the fallback.
 - On-chain checks are idempotent even if `keeper-state.json` is lost.
 - Failures use bounded exponential retry and POST to `KEEPER_ALERT_WEBHOOK`.
 - Use dedicated funded keys. The config falls back to `EVM_PRIVATE_KEY` and
@@ -279,18 +295,20 @@ POST /webhooks/mercury
 `/settlements` is the public lifecycle ledger. It returns one row per indexed
 market plus any curator request that has not been indexed yet, newest first.
 Rows carry `stage` (`queued`, `created`, `open`, `closed`, `relayed`,
-`delivered`, `resolved`, `refundable`, or `error`) and the transaction hashes
-that are actually stored: Stellar `creation_tx`, Polygon `relay_tx` when the
-keeper recorded it, Stellar `delivery_tx` from `result_applied`, and
-`resolve_tx` from `market_resolved`. Relay registration on Polygon is not
-indexed and is intentionally omitted.
+`approval_pending`, `execution_pending`, `executed`, `delivered`, `resolved`,
+`refundable`, or `error`) and the transaction hashes that are actually stored:
+Stellar `creation_tx`, Polygon `relay_tx`, the Axelar `message_id`, Stellar
+`execution_tx` from the keeper's `execute`, Stellar `delivery_tx` from
+`result_applied`, and `resolve_tx` from `market_resolved`. Relay registration on
+Polygon is not indexed and is intentionally omitted.
 
 The curator endpoints back the `/create` form. `preview` resolves a Polymarket
 URL or condition id through Gamma, applies the direct-CTF/close-lead/refund
 policy, and verifies `2 <= getOutcomeSlotCount <= 32` on Polygon. `POST
 /curator/requests` queues an eligible condition for
 `pm_indexer keeper --from-queue`; the status endpoint reports `queued`,
-`created`, `ready`, `relayed`, or `error`.
+`created`, `ready`, `relayed`, `approval_pending`, `execution_pending`,
+`executed`, or `error`.
 
 Book status:
 
@@ -390,8 +408,9 @@ migration, both Gamma conditions were recreated and registered directly on the
 new CLOB and relay. Both v6 markets close on 2026-12-28 14:00 UTC. The Amoy mock
 CTF result is pre-seeded as NO to exercise the time-gated settlement path; the
 real Gamma outcome is not known yet. The keeper's early-result guard still
-rejects delivery before `close_at`, so the first possible Axelar relay is after
-close and before the refund window.
+rejects delivery before `end_time`, so the first possible Axelar relay is after
+the market ends and before the refund window. Once Axelar approves the message,
+the same keeper process calls the CLOB `execute`; no manual step is needed.
 
 Current live testnet wiring:
 

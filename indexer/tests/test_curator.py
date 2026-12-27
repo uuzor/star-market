@@ -158,6 +158,22 @@ def test_queue_round_trip_and_keeper_status(engine: Engine) -> None:
         ],
         SimpleNamespace(get=lambda _: None),
     )
+    assert queue.active_ids() == [CID]
+
+    queue.apply(
+        [
+            SimpleNamespace(
+                condition_id=CID,
+                status="executed",
+                stellar_tx=None,
+                relay_tx=None,
+                close_at=None,
+                refund_after=None,
+                error=None,
+            )
+        ],
+        SimpleNamespace(get=lambda _: None),
+    )
     assert queue.active_ids() == []
 
 

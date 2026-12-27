@@ -100,6 +100,9 @@ class SorobanViewClient:
         except Exception as exc:
             raise SorobanError(f"{function} simulation failed: {exc}") from exc
 
+    def query(self, function: str, params: list[SCVal]) -> Any:
+        return self._read(function, params)
+
     def market(self, market_id: str) -> dict | None:
         return self._read("market", [_scval("bytes", market_id)])
 
