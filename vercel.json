@@ -47,20 +47,13 @@
     "indexer-sync": {
       "root": "indexer/",
       "entrypoint": "Dockerfile",
-      "command": ["python", "-m", "pm_indexer", "sync", "--follow"],
-      "instances": {
-        "iad1": 1
-      },
-      "resources": {
-        "requests": {
-          "memory": "1Gi"
-        }
-      }
-    },
-    "indexer-keeper": {
-      "root": "indexer/",
-      "entrypoint": "Dockerfile",
-      "command": ["python", "-m", "pm_indexer", "keeper", "--from-queue", "--follow"],
+      "command": [
+        "python",
+        "-m",
+        "pm_indexer",
+        "sync",
+        "--follow"
+      ],
       "instances": {
         "iad1": 1
       },
