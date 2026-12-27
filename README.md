@@ -74,6 +74,20 @@ The read-only book/trades/positions API is in `indexer/` and uses Soroban RPC
 See [prediction-market-clob.md](docs/prediction-market-clob.md) and
 [indexer/README.md](indexer/README.md).
 
+### V2 scope
+
+Polymarket V2 PositionManager settlement is implemented in the EVM relay for
+**binary markets only**, and it is **mainnet-only**. PositionManager exists on
+Polygon mainnet (`0x006F54F7f9A22e0000CC2AB60031000000ae9fEF`), not on Amoy.
+The Amoy relay is deployed with a zero PositionManager address, so V2
+registration reverts with `V2NotConfigured`; the relay there supports direct CTF
+only.
+
+The curator, keeper, and create-market page currently expose direct CTF markets
+only. V2 and neg-risk markets are filtered from the create picker, and neg-risk
+remains unsupported at every layer. Exercise V2 against a Polygon mainnet relay
+or the mainnet fork tests, not the Amoy deployment.
+
 ## Quick start
 
 ```bash
@@ -356,11 +370,12 @@ needs a Mercury JWT because it reads Soroban RPC events directly.
 
 ## Watch-outs
 
-- **Two position systems, both read-only.** V1 reads CTF; V2 reads
+- **V2 is mainnet-only.** V1 reads CTF; V2 reads
   `PositionManager.getPayout` with position IDs derived from the conditionId
-  ([analysis](docs/polymarket-v2-analysis.md)). The CLOB keeper deliberately
-  accepts direct V1/CTF markets with 2–32 outcomes and rejects V2 markets, so it supports one
-  position system first.
+  ([analysis](docs/polymarket-v2-analysis.md)). The relay has a binary V2 path,
+  but PositionManager is Polygon-mainnet-only. The Amoy relay has no
+  PositionManager configured and rejects V2; the keeper and create page expose
+  direct CTF markets only.
 - **Late betting.** The CLOB stores Polymarket's `end_time`, requires
   `close_at <= end_time - 24h`, and rejects resolution before `end_time`. The
   keeper uses the same 24h margin.
