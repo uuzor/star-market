@@ -1,7 +1,7 @@
 # Frontend implementation: real data first, documented preview data otherwise
 
 This document turns the frontend data review into an implementation plan for
-`polymarket-clone/`.
+`frontend/`.
 
 The rule is:
 
@@ -259,8 +259,8 @@ usd = priceCents / 100 * shares;
 Port the old working CLOB module:
 
 ```text
-frontend/src/lib/clob.ts   -> polymarket-clone/src/lib/clob.ts
-frontend/src/lib/stellar.ts -> polymarket-clone/src/lib/stellar.ts
+frontend/src/lib/clob.ts   -> frontend/src/lib/clob.ts
+frontend/src/lib/stellar.ts -> frontend/src/lib/stellar.ts
 ```
 
 Required calls:
@@ -520,41 +520,41 @@ These are not frontend-only fixes.
 ### Add
 
 ```text
-polymarket-clone/src/lib/api.ts
-polymarket-clone/src/lib/clob.ts
-polymarket-clone/src/lib/stellar.ts
-polymarket-clone/src/lib/adapters.ts
-polymarket-clone/src/hooks/useMarkets.ts
-polymarket-clone/src/hooks/useMarketBook.ts
-polymarket-clone/src/hooks/usePortfolio.ts
-polymarket-clone/src/hooks/useSettlement.ts
-polymarket-clone/src/components/PreviewBadge.tsx
-polymarket-clone/src/pages/CreateMarketView.tsx
-polymarket-clone/src/pages/SettlementsView.tsx
+frontend/src/lib/api.ts
+frontend/src/lib/clob.ts
+frontend/src/lib/stellar.ts
+frontend/src/lib/adapters.ts
+frontend/src/hooks/useMarkets.ts
+frontend/src/hooks/useMarketBook.ts
+frontend/src/hooks/usePortfolio.ts
+frontend/src/hooks/useSettlement.ts
+frontend/src/components/PreviewBadge.tsx
+frontend/src/pages/CreateMarketView.tsx
+frontend/src/pages/SettlementsView.tsx
 ```
 
 ### Change
 
 ```text
-polymarket-clone/src/App.tsx
-polymarket-clone/src/types.ts
-polymarket-clone/src/components/Header.tsx
-polymarket-clone/src/components/MarketsHome.tsx
-polymarket-clone/src/components/MarketCard.tsx
-polymarket-clone/src/components/MarketDetail.tsx
-polymarket-clone/src/components/OrderBookPanel.tsx
-polymarket-clone/src/components/TradePanel.tsx
-polymarket-clone/src/components/PortfolioView.tsx
-polymarket-clone/src/components/ActivityView.tsx
-polymarket-clone/src/components/RewardsView.tsx
-polymarket-clone/src/components/RanksView.tsx
-polymarket-clone/src/components/AccountModals.tsx
-polymarket-clone/src/wallet/StellarWallet.tsx
+frontend/src/App.tsx
+frontend/src/types.ts
+frontend/src/components/Header.tsx
+frontend/src/components/MarketsHome.tsx
+frontend/src/components/MarketCard.tsx
+frontend/src/components/MarketDetail.tsx
+frontend/src/components/OrderBookPanel.tsx
+frontend/src/components/TradePanel.tsx
+frontend/src/components/PortfolioView.tsx
+frontend/src/components/ActivityView.tsx
+frontend/src/components/RewardsView.tsx
+frontend/src/components/RanksView.tsx
+frontend/src/components/AccountModals.tsx
+frontend/src/wallet/StellarWallet.tsx
 ```
 
 ### Environment
 
-Add to `polymarket-clone/.env.example`:
+Add to `frontend/.env.example`:
 
 ```text
 VITE_API_BASE_URL=http://localhost:8080

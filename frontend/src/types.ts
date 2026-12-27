@@ -1,128 +1,202 @@
-export type ChartRange = "1H" | "6H" | "1D" | "1W" | "1M" | "ALL";
+export type RouteView =
+  | 'markets'
+  | 'market'
+  | 'activity'
+  | 'ranks'
+  | 'portfolio'
+  | 'rewards'
+  | 'settlements'
+  | 'create';
 
 export type MarketCategory =
-  | "Trending"
-  | "Politics"
-  | "Sports"
-  | "Crypto"
-  | "Economy"
-  | "Tech"
-  | "Culture"
-  | "World";
+  | 'Trending'
+  | 'Breaking'
+  | 'New'
+  | 'Politics'
+  | 'Sports'
+  | 'Crypto'
+  | 'Finance'
+  | 'Geopolitics'
+  | 'Earnings'
+  | 'Tech'
+  | 'Culture'
+  | 'World'
+  | 'Economy'
+  | 'Climate & Science'
+  | 'Elections';
 
-export interface Outcome {
+export type Timeframe = '1H' | '6H' | '1D' | '1W' | '1M' | 'ALL';
+
+export type SortOption =
+  | 'volume24h'
+  | 'volumeTotal'
+  | 'liquidity'
+  | 'newest'
+  | 'endingSoon'
+  | 'competitive';
+
+export interface HistoryPoint {
+  time: number; // unix ms
   label: string;
-  price: number;
-  code?: string;
-  tone: "yes" | "no" | "neutral";
+  values: Record<string, number>; // outcomeId -> probability (0-100)
 }
 
-export interface MarketMark {
+export interface MarketOutcome {
+  id: string;
+  index?: number;
   label: string;
-  tone: string;
-  glyph?: string;
+  shortLabel?: string;
+  probability: number; // 0 to 100
+  priceAvailable?: boolean;
+  change24h: number; // percentage point delta
+  volume: number; // USD
+  color: string;
+  iconBg?: string;
+  iconText?: string;
+}
+
+export interface MarketComment {
+  id: string;
+  author: string;
+  handle: string;
+  avatarBg: string;
+  initials: string;
+  position?: {
+    side: 'Yes' | 'No';
+    outcomeLabel?: string;
+    shares: number;
+  };
+  body: string;
+  timestamp: string;
+  likes: number;
+  likedByMe?: boolean;
+}
+
+export interface TopHolder {
+  rank: number;
+  trader: string;
+  avatarBg: string;
+  initials: string;
+  side: 'Yes' | 'No';
+  outcomeLabel?: string;
+  shares: number;
+  avgPrice?: number; // cents; undefined until the indexer exposes cost basis
+  value: number; // USD
 }
 
 export interface Market {
   id: string;
+  conditionId?: string;
+  slug: string;
   title: string;
-  shortTitle: string;
+  shortTitle?: string;
   category: MarketCategory;
-  eyebrow: string;
-  mark: MarketMark;
-  closesAt: string;
-  closeLabel: string;
-  volume: number;
-  liquidity: number;
-  traders: number;
-  change: number;
-  yes: number;
-  no: number;
-  sparkline: number[];
-  priceHistory: { t: number; yes: number }[];
-  outcomes: Outcome[];
-  outcomeCount: number;
-  supplies: number[];
-  metadata?: MarketMetadata | null;
-  description: string;
-  resolution: string;
-  live?: boolean;
-  featured?: boolean;
-  tags?: string[];
-  sourceUrl?: string;
+  tags: string[];
+  type: 'binary' | 'multi';
+  closeAt?: number;
+  endTime?: number;
+  refundAfter?: number;
   status?: string;
   resolved?: boolean;
   winningOutcome?: number | null;
-  tradeCount?: number;
+  priceSource?: 'book' | 'last' | 'gamma' | 'none';
+  imageUrl?: string;
+  iconMonogram?: string;
+  iconBg?: string;
+  iconAccent?: string;
+  volumeTotal: number;
+  volume24h: number;
+  liquidity: number;
+  endDate: string;
+  cadence?: string;
+  createdAt: string;
+  featured?: boolean;
+  breaking?: boolean;
+  isNew?: boolean;
+  commentCount: number;
+  outcomes: MarketOutcome[];
+  rules: string;
+  resolutionSource: string;
+  history: Record<Timeframe, HistoryPoint[]>;
+  rewardDailyPool?: number;
+  rewardMaxSpread?: number;
+  rewardMinShares?: number;
+  comments: MarketComment[];
+  holders: TopHolder[];
 }
 
-export interface MarketMetadata {
-  condition_id?: string;
-  metadata_hash?: string | null;
-  metadata_uri?: string | null;
-  title?: string | null;
-  slug?: string | null;
-  description?: string | null;
-  category?: string | null;
-  tags?: string[];
-  outcomes?: string[];
-  image_url?: string | null;
-  icon_url?: string | null;
-  source_url?: string | null;
-  resolution_source?: string | null;
-  end_time?: number | null;
+export interface OrderBookLevel {
+  price: number; // cents (1-99)
+  shares: number;
+  total: number; // cumulative USD
 }
 
-export interface BookLevel {
-  price: number;
-  amount: number;
-}
-
-export interface BookOutcome {
-  outcome: number;
-  bids: BookLevel[];
-  asks: BookLevel[];
-}
-
-export interface Book {
-  outcomes: BookOutcome[];
-  yesBids: BookLevel[];
-  yesAsks: BookLevel[];
-  noBids: BookLevel[];
-  noAsks: BookLevel[];
-  lastTrade?: { price: number; amount: number; outcome: number };
-}
-
-export interface Activity {
-  id: string;
-  marketId: string;
-  marketTitle?: string;
-  side: string;
-  price: number;
-  amount: number;
-  buyer?: string | null;
-  seller?: string | null;
-  at: string | null;
-  txHash: string;
-}
-
-export interface OpenOrder {
-  orderId: number;
-  marketId: string;
-  owner: string;
-  outcome: number;
-  side: 0 | 1;
-  price: number;
-  originalAmount: number;
-  remaining: number;
-  status: string;
-  at: string | null;
+export interface OrderBook {
+  asks: OrderBookLevel[]; // descending (highest top, lowest bottom near spread)
+  bids: OrderBookLevel[]; // descending (highest top near spread, lowest bottom)
+  spread: number; // cents
+  lastPrice: number; // cents
 }
 
 export interface Position {
+  id: string;
   marketId: string;
-  owner: string;
-  outcomes: Record<string, number>;
-  yes: number;
-  no: number;
+  marketTitle: string;
+  marketImage?: string;
+  marketMonogram?: string;
+  marketIconBg?: string;
+  outcomeId: string;
+  outcomeLabel: string;
+  side: 'Yes' | 'No';
+  shares: number;
+  avgPrice?: number; // cents; undefined until the indexer exposes cost basis
+  currentPrice: number; // cents
+}
+
+export interface OpenOrder {
+  id: string;
+  marketId: string;
+  marketTitle: string;
+  outcomeId: string;
+  outcomeLabel: string;
+  side: 'Yes' | 'No';
+  action: 'Buy' | 'Sell';
+  limitPrice: number; // cents
+  shares: number;
+  filledShares: number;
+  expiration: 'GTC' | 'End of Day';
+  createdAt: string;
+}
+
+export interface TradeActivity {
+  id: string;
+  marketId: string;
+  marketTitle: string;
+  marketImage?: string;
+  marketMonogram?: string;
+  marketIconBg?: string;
+  trader: string;
+  avatarBg: string;
+  initials: string;
+  action: 'bought' | 'sold';
+  side: 'Yes' | 'No';
+  outcomeLabel?: string;
+  price: number; // cents
+  shares: number;
+  amount: number; // USD
+  timestamp: string;
+  isMine?: boolean;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  trader: string;
+  handle: string;
+  avatarBg: string;
+  initials: string;
+  profit: number;
+  volume: number;
+  winRate: number;
+  marketsTraded: number;
+  deltaLabel: string;
 }
