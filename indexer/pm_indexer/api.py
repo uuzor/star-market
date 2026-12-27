@@ -441,6 +441,7 @@ def create_app(
     curator: CurationService | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
+    settings.require_testnet_mirror_safe()
     engine = engine or build_engine(settings.database_url)
     init_db(engine)
     sessions: sessionmaker = session_factory(engine)

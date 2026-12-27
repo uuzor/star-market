@@ -22,6 +22,9 @@ def _bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+POLYMARKET_MAINNET_CTF = "0x4d97dcd97ec945f40cf65f87097ace5ea0476045"
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str = "sqlite:///./pm_indexer.db"
@@ -201,7 +204,17 @@ class Settings:
         if missing:
             raise RuntimeError(f"missing reconciler config: {', '.join(missing)}")
 
+    def require_testnet_mirror_safe(self) -> None:
+        if (
+            self.testnet_mirror
+            and self.ctf_address.lower() == POLYMARKET_MAINNET_CTF
+        ):
+            raise RuntimeError(
+                "TESTNET_MIRROR cannot be enabled with the Polymarket mainnet CTF"
+            )
+
     def require_keeper_config(self) -> None:
+        self.require_testnet_mirror_safe()
         missing = []
         for name, value in (
             ("CLOB_CONTRACT_ID", self.clob_contract_id),
