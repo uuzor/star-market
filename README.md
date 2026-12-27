@@ -26,7 +26,7 @@ market not started". The original parimutuel path remains as legacy.
 | Service | Link |
 | - | - |
 | Web app | https://star-market-seven.vercel.app |
-| API | https://star-market-seven.vercel.app/api |
+| API markets | https://star-market-seven.vercel.app/api/markets |
 | API health | https://star-market-seven.vercel.app/api/health |
 | API docs | https://star-market-seven.vercel.app/api/docs |
 | Keeper daemon project (no UI) | https://star-market-keeper.vercel.app |
