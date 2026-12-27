@@ -10,7 +10,7 @@ escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
 > Status: **testnet-stage prototype, not audited.** EVM: 52 tests (43 unit +
-> 9 mainnet-fork) pass. Soroban: 38 CLOB tests. Indexer/keeper: 82 Python tests.
+> 9 mainnet-fork) pass. Soroban: 38 CLOB tests. Indexer/keeper: 89 Python tests.
 > Frontend build passes.
 > The relay is deployed on Amoy and the Stellar CLOB trusts it. A real result
 > was relayed through Axelar and approved by the Stellar gateway. A second
@@ -20,6 +20,28 @@ market not started". The original parimutuel path remains as legacy.
 > The indexer defaults to direct Soroban RPC events (no
 > Mercury JWT); the frontend reads live markets and signs CLOB trades with
 > Freighter. Do not take real money yet.
+
+## Live deployment
+
+| Service | Link |
+| - | - |
+| Web app | https://star-market-seven.vercel.app |
+| API | https://star-market-seven.vercel.app/api |
+| API health | https://star-market-seven.vercel.app/api/health |
+| API docs | https://star-market-seven.vercel.app/api/docs |
+| Keeper daemon project (no UI) | https://star-market-keeper.vercel.app |
+| Main Vercel project | https://vercel.com/uuzors-projects/star-market |
+| Keeper Vercel project | https://vercel.com/uuzors-projects/star-market-keeper |
+
+Both Vercel projects are connected to `uuzor/star-market` on GitHub. Production
+currently tracks `add-star-market-stack`; switch the production branch to `main`
+after that branch is merged. `star-market` runs the web app, API, and
+`indexer-sync` daemon. `star-market-keeper` runs the keeper daemon with its
+signing keys isolated from the public app. Postgres is Neon `star-market-db`.
+
+> Deployment note: this is a testnet deployment on Vercel Hobby. The two
+> always-on 1 GiB daemons exceed Hobby's monthly runtime allowance; upgrade to
+> Pro for continuous operation.
 
 ## Layout
 
