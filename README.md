@@ -43,6 +43,13 @@ signing keys isolated from the public app. Postgres is Neon `star-market-db`.
 > always-on 1 GiB daemons exceed Hobby's monthly runtime allowance; upgrade to
 > Pro for continuous operation.
 
+### VPS / Docker Compose
+
+The VPS runtime is in `docker-compose.yml`; it runs Caddy, the API, the
+indexer-sync worker, the keeper, and PostgreSQL. Setup, TLS, environment files,
+and the Octopus SSH target are documented in [deploy/README.md](deploy/README.md).
+Vercel remains live until the VPS cutover.
+
 ## Layout
 
 ```
