@@ -17,6 +17,7 @@ const RELAY: &str = "0xrelay";
 const CLOSE: u64 = NOW + 100_000;
 const END_TIME: u64 = NOW + 300_000;
 const REFUND_AFTER: u64 = END_TIME + 7 * 24 * 60 * 60;
+const ADMIN_DELAY: u64 = 2 * 24 * 60 * 60;
 const SHARE: i128 = 10_000_000; // 1 USDC / 1 share
 const FUND: i128 = 1_000_000_000; // 100 USDC
 const P40: i128 = 4_000_000;
@@ -112,6 +113,13 @@ impl H {
     }
     fn advance(&self, to: u64) {
         self.env.ledger().with_mut(|li| li.timestamp = to);
+    }
+    fn set_trusted_relay(&self, chain: &String, relay: &String) {
+        let now = self.env.ledger().timestamp();
+        self.client.propose_trusted_relay(chain, relay);
+        self.advance(now + ADMIN_DELAY);
+        self.client.execute_trusted_relay_change(chain);
+        self.advance(now);
     }
     fn approve_from(&self, mid: &str, payload: &Bytes, source: &str) {
         let message = Message {
@@ -815,7 +823,7 @@ fn test_axelar_execute_resolves() {
     let chain = String::from_str(&h.env, "polygon-sepolia");
     let relay = String::from_str(&h.env, "0xrelay");
     let msg = String::from_str(&h.env, "msg-1");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.set_trusted_relay(&chain, &relay);
     let p = payload(&h.env, &id, 0);
     h.approve("msg-1", &p);
     h.advance(END_TIME);
@@ -834,7 +842,7 @@ fn test_axelar_rejects_untrusted_sender() {
     let relay = String::from_str(&h.env, RELAY);
     let wrong = String::from_str(&h.env, "0xbad");
     let msg = String::from_str(&h.env, "msg-2");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.set_trusted_relay(&chain, &relay);
     let p = payload(&h.env, &id, 0);
     h.approve_from("msg-2", &p, "0xbad");
     assert_err!(
@@ -849,7 +857,7 @@ fn test_axelar_rejects_bad_payload() {
     let chain = String::from_str(&h.env, CHAIN);
     let relay = String::from_str(&h.env, RELAY);
     let msg = String::from_str(&h.env, "msg-3");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.set_trusted_relay(&chain, &relay);
     let p = Bytes::new(&h.env);
     h.approve("msg-3", &p);
     assert_err!(
@@ -866,7 +874,7 @@ fn test_axelar_before_close_fails() {
     let chain = String::from_str(&h.env, CHAIN);
     let relay = String::from_str(&h.env, RELAY);
     let msg = String::from_str(&h.env, "msg-4");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.set_trusted_relay(&chain, &relay);
     let p = payload(&h.env, &id, 0);
     h.approve("msg-4", &p);
     assert_err!(
@@ -895,7 +903,7 @@ fn test_axelar_before_end_time_fails() {
     let chain = String::from_str(&h.env, CHAIN);
     let relay = String::from_str(&h.env, RELAY);
     let msg = String::from_str(&h.env, "msg-end");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.set_trusted_relay(&chain, &relay);
     let p = payload(&h.env, &id, 0);
     h.approve("msg-end", &p);
     h.advance(CLOSE);
@@ -1272,7 +1280,7 @@ fn test_multi_outcome_payload_and_count_mismatch() {
     h.create_n(&id, 3);
     let chain = String::from_str(&h.env, CHAIN);
     let relay = String::from_str(&h.env, RELAY);
-    h.client.set_trusted_relay(&chain, &relay);
+    h.set_trusted_relay(&chain, &relay);
 
     let good = payload_for(&h.env, &id, 3, 2);
     h.approve("multi-good", &good);
@@ -1299,6 +1307,31 @@ fn test_multi_outcome_payload_and_count_mismatch() {
 }
 
 #[test]
+fn test_admin_changes_are_timelocked() {
+    let h = setup();
+    let new_resolver = Address::generate(&h.env);
+    h.client.propose_resolver(&new_resolver);
+    assert_err!(
+        h.client.try_execute_resolver_change(),
+        ContractError::AdminChangeNotReady
+    );
+    h.advance(NOW + ADMIN_DELAY);
+    h.client.execute_resolver_change();
+    assert_eq!(h.client.resolver(), new_resolver);
+
+    let chain = String::from_str(&h.env, CHAIN);
+    let relay = String::from_str(&h.env, "0xnew-relay");
+    h.client.propose_trusted_relay(&chain, &relay);
+    assert_err!(
+        h.client.try_execute_trusted_relay_change(&chain),
+        ContractError::AdminChangeNotReady
+    );
+    h.advance(NOW + 2 * ADMIN_DELAY);
+    h.client.execute_trusted_relay_change(&chain);
+    assert_eq!(h.client.trusted_relay(&chain), Some(relay));
+}
+
+#[test]
 fn test_metadata_anchor_and_early_close() {
     let h = setup();
     let id = market_id(&h.env, 37);
@@ -1312,4 +1345,12 @@ fn test_metadata_anchor_and_early_close() {
 
     h.client.close_betting_early(&h.owner, &id);
     assert_eq!(h.client.market(&id).unwrap().close_at, NOW);
+    assert_err!(
+        h.client.try_split(&h.alice, &id, &SHARE),
+        ContractError::MarketClosed
+    );
+    assert_err!(
+        h.client.try_place_order(&h.alice, &id, &OUTCOME_YES, &SIDE_BUY, &P50, &SHARE),
+        ContractError::MarketClosed
+    );
 }

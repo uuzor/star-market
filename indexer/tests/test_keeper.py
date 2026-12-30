@@ -8,7 +8,9 @@ from pm_indexer.keeper import (
     decode_result_payload,
     GammaMetadataSource,
     Keeper,
+    KeeperMarket,
     KeeperStore,
+    MAX_KEEPER_ATTEMPTS,
     PolymarketMarket,
     CONTRACT_CALL_TOPIC,
     RESULT_RELAYED_TOPIC,
@@ -98,13 +100,19 @@ class FakeCTF:
 class FakeStellar:
     def __init__(self) -> None:
         self.is_created = False
+        self.market_value: dict | None = None
+        self.created_market: dict | None = None
         self.create_calls: list[tuple[str, int, int, int, int]] = []
+        self.close_early_calls: list[str] = []
         self.execute_calls: list[tuple[str, str, str, bytes]] = []
         self.fail: Exception | None = None
         self.execute_fail: Exception | None = None
 
     def exists(self, condition_id: str) -> bool:
         return self.is_created
+
+    def market(self, condition_id: str) -> dict | None:
+        return self.market_value if self.market_value is not None else self.created_market
 
     def create(
         self,
@@ -121,8 +129,22 @@ class FakeStellar:
         self.create_calls.append(
             (condition_id, outcome_count, close_at, end_time, refund_after)
         )
+        self.created_market = {
+            "outcome_count": outcome_count,
+            "close_at": close_at,
+            "end_time": end_time,
+            "refund_after": refund_after,
+            "metadata_hash": metadata_hash.hex() if metadata_hash else "00" * 32,
+            "metadata_uri": metadata_uri,
+            "resolved": False,
+            "winning_outcome": 255,
+        }
         self.is_created = True
         return "stellar-create-tx"
+
+    def close_early(self, condition_id: str) -> str:
+        self.close_early_calls.append(condition_id)
+        return "stellar-close-tx"
 
     def execute(
         self,
@@ -225,15 +247,17 @@ def test_relays_resolved_ctf_result(tmp_path) -> None:
     relay = FakeRelay()
     stellar = FakeStellar()
     alerts = FakeAlerts()
+    ctf = FakeCTF()
     keeper = _keeper(
         tmp_path,
         relay=relay,
         stellar=stellar,
-        ctf=FakeCTF(outcome=0),
+        ctf=ctf,
         alerts=alerts,
     )
 
-    keeper.run_once([CID])  # create and register before the close time
+    keeper.run_once([CID])  # create and register before the result exists
+    ctf.value = 0
     keeper.clock = lambda: int(VALID_END.timestamp())
     result = keeper.run_once([CID])[0]
 
@@ -541,6 +565,24 @@ def test_retries_with_backoff_and_alerts(tmp_path) -> None:
     assert state.next_attempt_at == NOW + 2
 
 
+def test_quarantines_after_max_attempts(tmp_path) -> None:
+    alerts = FakeAlerts()
+    keeper = _keeper(tmp_path, alerts=alerts)
+    keeper.store.put(KeeperMarket(condition_id=CID, stellar_market_id=CID[2:]))
+
+    for _ in range(MAX_KEEPER_ATTEMPTS):
+        result = keeper._fail(CID, RuntimeError("permanent failure"))
+
+    assert result.status == "quarantined"
+    assert alerts.events[-1][0] == "keeper_quarantined"
+    state = keeper.store.get(CID)
+    assert state is not None and state.quarantined is True
+
+    again = keeper.run_once([CID])[0]
+    assert again.status == "quarantined"
+    assert state.attempts == MAX_KEEPER_ATTEMPTS
+
+
 def test_honors_on_chain_state_without_local_state(tmp_path) -> None:
     relay = FakeRelay()
     relay.is_registered = True
@@ -709,16 +751,117 @@ def test_axelar_gateway_queries_approval_and_execution() -> None:
     assert calls[1][0] == "is_message_executed"
 
 
-def test_does_not_relay_result_before_end_time(tmp_path) -> None:
+def test_closes_betting_when_result_arrives_before_end_time(tmp_path) -> None:
     relay = FakeRelay()
     stellar = FakeStellar()
     keeper = _keeper(tmp_path, relay=relay, stellar=stellar, ctf=FakeCTF(outcome=0))
 
     result = keeper.run_once([CID])[0]
 
-    assert result.status == "skipped"
-    assert "before the Stellar end time" in (result.error or "")
+    assert result.status == "closed_early"
+    assert "closed early" in (result.error or "")
+    assert stellar.close_early_calls == [CID]
     assert relay.relay_calls == []
+    state = keeper.store.get(CID)
+    assert state is not None and state.close_at == NOW
+
+
+def test_does_not_fetch_gamma_for_an_existing_market(tmp_path) -> None:
+    class BadMetadata:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def fetch(self, condition_id: str) -> PolymarketMarket:
+            self.calls += 1
+            raise RuntimeError("Gamma unavailable")
+
+    metadata = BadMetadata()
+    relay = FakeRelay()
+    relay.is_registered = True
+    relay.is_relayed = True
+    stellar = FakeStellar()
+    stellar.is_created = True
+    stellar.market_value = {
+        "outcome_count": 2,
+        "close_at": int(VALID_END.timestamp()) - 24 * 60 * 60,
+        "end_time": int(VALID_END.timestamp()),
+        "refund_after": int(VALID_END.timestamp()) + 7 * 24 * 60 * 60,
+        "metadata_hash": "00" * 32,
+        "metadata_uri": "",
+        "resolved": False,
+        "winning_outcome": 255,
+    }
+    gateway = FakeGateway()
+    gateway.approved_value = True
+    keeper = _keeper(
+        tmp_path,
+        metadata=metadata,
+        relay=relay,
+        stellar=stellar,
+        gateway=gateway,
+        ctf=FakeCTF(outcome=0),
+    )
+    state = keeper.store.get(CID)
+    assert state is None
+    # Seed the state as if a previous keeper run had already relayed the result.
+    from pm_indexer.keeper import KeeperMarket
+
+    keeper.store.put(
+        KeeperMarket(
+            condition_id=CID,
+            close_at=int(VALID_END.timestamp()) - 24 * 60 * 60,
+            end_time=int(VALID_END.timestamp()),
+            refund_after=int(VALID_END.timestamp()) + 7 * 24 * 60 * 60,
+            stellar_created=True,
+            relay_registered=True,
+            relayed=True,
+            relay_tx="0xrelay-result-tx",
+        )
+    )
+    keeper.clock = lambda: int(VALID_END.timestamp())
+
+    result = keeper.run_once([CID])[0]
+
+    assert result.status in {"executed", "approval_pending"}
+    assert metadata.calls == 0
+    assert gateway.executed_calls or gateway.approved_calls
+
+
+def test_recovers_market_state_from_chain_without_gamma(tmp_path) -> None:
+    class BadMetadata:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def fetch(self, condition_id: str) -> PolymarketMarket:
+            self.calls += 1
+            raise RuntimeError("Gamma unavailable")
+
+    metadata = BadMetadata()
+    stellar = FakeStellar()
+    stellar.is_created = True
+    stellar.market_value = {
+        "outcome_count": 2,
+        "close_at": int(VALID_END.timestamp()) - 24 * 60 * 60,
+        "end_time": int(VALID_END.timestamp()),
+        "refund_after": int(VALID_END.timestamp()) + 7 * 24 * 60 * 60,
+        "metadata_hash": "ab" * 32,
+        "metadata_uri": "https://example.test/market",
+        "resolved": False,
+        "winning_outcome": 255,
+    }
+    keeper = _keeper(tmp_path, metadata=metadata, stellar=stellar)
+
+    result = keeper.run_once([CID])[0]
+
+    state = keeper.store.get(CID)
+    assert metadata.calls == 0
+    assert stellar.create_calls == []
+    assert state is not None
+    assert state.close_at == int(VALID_END.timestamp()) - 24 * 60 * 60
+    assert state.end_time == int(VALID_END.timestamp())
+    assert state.metadata_uri == "https://example.test/market"
+    assert state.stellar_created is True
+    assert result.status == "ready"
 
 
 def test_ctf_outcome_mapping() -> None:

@@ -70,7 +70,9 @@ contract RelayForkTest is Test {
         ctf = ICTFFork(CTF);
         gw = new MockGateway();
         gas = new MockGasService();
-        relay = new PolymarketResultRelay(address(gw), address(gas), CTF, PM, DEST_CHAIN, DEST_ADDR);
+        relay = new PolymarketResultRelay(
+            address(gw), address(gas), CTF, PM, DEST_CHAIN, DEST_ADDR, 0.01 ether
+        );
         vm.deal(address(this), 10 ether);
     }
 

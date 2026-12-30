@@ -39,7 +39,13 @@ contract PolymarketResultRelayTest is Test {
 
         vm.prank(curator);
         relay = new PolymarketResultRelay(
-            address(gateway), address(gasService), address(ctf), address(positionManager), DEST_CHAIN, DEST_ADDR
+            address(gateway),
+            address(gasService),
+            address(ctf),
+            address(positionManager),
+            DEST_CHAIN,
+            DEST_ADDR,
+            RELAY_GAS
         );
     }
 
@@ -84,14 +90,39 @@ contract PolymarketResultRelayTest is Test {
     function test_Constructor_RevertsOnZeroAddress() public {
         vm.expectRevert(PolymarketResultRelay.ZeroAddress.selector);
         new PolymarketResultRelay(
-            address(0), address(gasService), address(ctf), address(positionManager), DEST_CHAIN, DEST_ADDR
+            address(0),
+            address(gasService),
+            address(ctf),
+            address(positionManager),
+            DEST_CHAIN,
+            DEST_ADDR,
+            RELAY_GAS
         );
     }
 
     function test_Constructor_RevertsOnEmptyDestination() public {
         vm.expectRevert(PolymarketResultRelay.EmptyDestination.selector);
         new PolymarketResultRelay(
-            address(gateway), address(gasService), address(ctf), address(positionManager), "", DEST_ADDR
+            address(gateway),
+            address(gasService),
+            address(ctf),
+            address(positionManager),
+            "",
+            DEST_ADDR,
+            RELAY_GAS
+        );
+    }
+
+    function test_Constructor_RevertsOnZeroMinGas() public {
+        vm.expectRevert(PolymarketResultRelay.GasRequired.selector);
+        new PolymarketResultRelay(
+            address(gateway),
+            address(gasService),
+            address(ctf),
+            address(positionManager),
+            DEST_CHAIN,
+            DEST_ADDR,
+            0
         );
     }
 
@@ -113,7 +144,13 @@ contract PolymarketResultRelayTest is Test {
     function test_Register_V2_RevertsWhenNotConfigured() public {
         vm.prank(curator);
         PolymarketResultRelay bare = new PolymarketResultRelay(
-            address(gateway), address(gasService), address(ctf), address(0), DEST_CHAIN, DEST_ADDR
+            address(gateway),
+            address(gasService),
+            address(ctf),
+            address(0),
+            DEST_CHAIN,
+            DEST_ADDR,
+            RELAY_GAS
         );
         vm.prank(curator);
         vm.expectRevert(PolymarketResultRelay.V2NotConfigured.selector);

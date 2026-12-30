@@ -97,7 +97,8 @@ contract PolymarketResultRelay {
         address conditionalTokens_,
         address positionManager_,
         string memory destinationChain_,
-        string memory destinationAddress_
+        string memory destinationAddress_,
+        uint256 minGas_
     ) {
         if (gateway_ == address(0) || gasService_ == address(0) || conditionalTokens_ == address(0)) {
             revert ZeroAddress();
@@ -105,6 +106,7 @@ contract PolymarketResultRelay {
         if (bytes(destinationChain_).length == 0 || bytes(destinationAddress_).length == 0) {
             revert EmptyDestination();
         }
+        if (minGas_ == 0) revert GasRequired();
         gateway = IAxelarGateway(gateway_);
         gasService = IAxelarGasService(gasService_);
         conditionalTokens = IConditionalTokens(conditionalTokens_);
@@ -112,7 +114,9 @@ contract PolymarketResultRelay {
         owner = msg.sender;
         destinationChain = destinationChain_;
         destinationAddress = destinationAddress_;
+        minGas = minGas_;
         emit OwnershipTransferred(address(0), msg.sender);
+        emit MinGasSet(minGas_);
     }
 
     // ---------------------------------------------------------------------
@@ -194,6 +198,7 @@ contract PolymarketResultRelay {
     }
 
     function setMinGas(uint256 minGas_) external onlyOwner {
+        if (minGas_ == 0) revert GasRequired();
         minGas = minGas_;
         emit MinGasSet(minGas_);
     }

@@ -109,6 +109,7 @@ of advancing the same cursor.
 | `AXELAR_GATEWAY_ID` | Stellar Axelar gateway used to confirm `message_approved` |
 | `AXELAR_SOURCE_CHAIN` | Axelar chain key for the EVM source (`polygon` or `polygon-sepolia`) |
 | `RELAY_START_BLOCK` | First block scanned when recovering a relay receipt |
+| `RELAY_LOG_RANGE` | Maximum recent block range scanned when recovering a relay receipt |
 | `KEEPER_EVM_PRIVATE_KEY` | Dedicated Polygon keeper account |
 | `KEEPER_STELLAR_SECRET` | Dedicated Stellar CLOB owner account |
 | `KEEPER_CONDITION_IDS` | Comma-separated Polymarket condition IDs |
@@ -270,7 +271,8 @@ Rules:
   `STELLAR_SECRET` only for local operation.
 
 The keeper is not the UI and does not place orders. It also does not configure
-the CLOB `set_trusted_relay`; that remains an owner setup step.
+the CLOB `propose_trusted_relay` / `execute_trusted_relay_change`; that remains
+an owner setup step.
 
 ## API
 

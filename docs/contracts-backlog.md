@@ -40,7 +40,7 @@ contract has been removed.
 | Metadata hash/URI | Bind the market to an immutable metadata snapshot | Done |
 | Axelar resolver adapter | Call `execute` from the trusted relay/executor | Done |
 | Refund timeout | Equal collateral share after a 7-day post-end grace; terminal for resolution | Done (2–32) |
-| Trusted-relay timelock / two-step owner | Owner-only relay change is a centralization risk | Next |
+| Trusted-relay timelock / two-step owner | Owner-only relay change is a centralization risk | Done (2-day timelock) |
 | Soroban RPC indexer + API | `getEvents` → Postgres projections → book/trades/positions; no vendor JWT | Done |
 | Contract-view reconciler | Repair projection drift against Soroban RPC views | Done |
 | Postgres advisory lock | Prevent multiple sync writers from sharing a cursor | Done |

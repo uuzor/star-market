@@ -139,6 +139,7 @@ class RelayMessage:
 PAYLOAD_VERSION = 2
 PAYLOAD_LENGTH = 43
 VOID_OUTCOME = 255
+MAX_KEEPER_ATTEMPTS = 20
 
 
 def decode_result_payload(payload: bytes, expected_condition_id: str) -> tuple[str, int, int]:
@@ -378,6 +379,8 @@ class ConditionalTokensReader(Protocol):
 class StellarMarketService(Protocol):
     def exists(self, condition_id: str) -> bool: ...
 
+    def market(self, condition_id: str) -> dict[str, Any] | None: ...
+
     def create(
         self,
         condition_id: str,
@@ -388,6 +391,8 @@ class StellarMarketService(Protocol):
         metadata_hash: bytes = b"",
         metadata_uri: str = "",
     ) -> str: ...
+
+    def close_early(self, condition_id: str) -> str: ...
 
     def execute(
         self,
@@ -419,6 +424,8 @@ class KeeperMarket:
     outcome_count: int = 2
     metadata_hash: str = ""
     metadata_uri: str = ""
+    resolved: bool = False
+    winning_outcome: int = VOID_OUTCOME
     stellar_created: bool = False
     relay_registered: bool = False
     relayed: bool = False
@@ -434,6 +441,7 @@ class KeeperMarket:
     attempts: int = 0
     next_attempt_at: int = 0
     last_error: str | None = None
+    quarantined: bool = False
     updated_at: int = field(default_factory=now_ts)
 
 
@@ -566,6 +574,17 @@ class Keeper:
             seen.add(cid)
             state = self.store.get(cid)
             now = self.clock()
+            if state is not None and state.quarantined:
+                results.append(
+                    KeeperResult(
+                        cid,
+                        "quarantined",
+                        close_at=state.close_at or None,
+                        refund_after=state.refund_after or None,
+                        error=state.last_error,
+                    )
+                )
+                continue
             if state is not None and state.next_attempt_at > now:
                 results.append(
                     KeeperResult(
@@ -586,10 +605,20 @@ class Keeper:
         return results
 
     def _process(self, cid: str) -> KeeperResult:
-        market = self.metadata.fetch(cid)
         state = self.store.get(cid)
         now = self.clock()
+
+        # The on-chain market is authoritative. Recover from it before asking
+        # Gamma, so a lost JSON file or an unavailable metadata API cannot block
+        # an already-created market's settlement.
         if state is None or state.close_at == 0:
+            onchain = self.stellar.market(cid)
+            if onchain is not None:
+                state = self._state_from_onchain(cid, onchain)
+                self.store.put(state)
+
+        if state is None or state.close_at == 0:
+            market = self.metadata.fetch(cid)
             if market.version.startswith("v2"):
                 raise KeeperSkip(
                     "Polymarket V2/PositionManager markets are not supported"
@@ -653,8 +682,18 @@ class Keeper:
                 metadata_uri=getattr(market, "source_url", "") or "",
                 testnet_only=testnet_only,
             )
+            self.store.put(state)
         else:
-            state.question = market.question or state.question
+            state = self._reconcile(cid, state)
+
+        if state.resolved:
+            return KeeperResult(
+                cid,
+                "executed" if state.executed else "resolved",
+                close_at=state.close_at,
+                refund_after=state.refund_after,
+                execution_tx=state.execution_tx or None,
+            )
 
         if self.dry_run:
             return KeeperResult(
@@ -742,8 +781,30 @@ class Keeper:
                 outcome = self.ctf.outcome(cid)
                 if outcome is not None:
                     if now < (state.end_time or state.close_at):
-                        raise KeeperSkip(
-                            "CTF result is available before the Stellar end time"
+                        close_tx = None
+                        if now < state.close_at:
+                            close_tx = self.stellar.close_early(cid)
+                            state.close_at = now
+                            self.store.put(state)
+                            self.alerts.send(
+                                "market_closed_early",
+                                {
+                                    "condition_id": cid,
+                                    "stellar_market_id": state.stellar_market_id,
+                                    "tx": close_tx,
+                                },
+                            )
+                        return KeeperResult(
+                            cid,
+                            "closed_early" if close_tx else "result_pending",
+                            close_at=state.close_at,
+                            refund_after=state.refund_after,
+                            stellar_tx=close_tx,
+                            error=(
+                                "CTF result is available; betting closed early"
+                                if close_tx
+                                else "CTF result is available; betting is already closed"
+                            ),
                         )
                     if now >= state.refund_after:
                         raise KeeperSkip(
@@ -775,6 +836,7 @@ class Keeper:
         state.attempts = 0
         state.next_attempt_at = 0
         state.last_error = None
+        state.quarantined = False
         self.store.put(state)
 
         status = "relayed" if relayed_now else "ready"
@@ -790,6 +852,54 @@ class Keeper:
             stellar_tx=stellar_tx,
             relay_tx=relay_tx,
         )
+
+    @staticmethod
+    def _onchain_int(row: dict[str, Any], key: str, default: int) -> int:
+        value = row.get(key)
+        if value is None:
+            return default
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    def _state_from_onchain(self, cid: str, onchain: dict[str, Any]) -> KeeperMarket:
+        metadata_hash = str(onchain.get("metadata_hash") or "")
+        if metadata_hash.startswith("0x"):
+            metadata_hash = metadata_hash[2:]
+        return KeeperMarket(
+            condition_id=cid,
+            stellar_market_id=cid[2:],
+            close_at=self._onchain_int(onchain, "close_at", 0),
+            end_time=self._onchain_int(onchain, "end_time", 0),
+            refund_after=self._onchain_int(onchain, "refund_after", 0),
+            outcome_count=self._onchain_int(onchain, "outcome_count", 2),
+            metadata_hash=metadata_hash,
+            metadata_uri=str(onchain.get("metadata_uri") or ""),
+            resolved=bool(onchain.get("resolved", False)),
+            winning_outcome=self._onchain_int(
+                onchain, "winning_outcome", VOID_OUTCOME
+            ),
+            stellar_created=True,
+        )
+
+    def _reconcile(self, cid: str, state: KeeperMarket) -> KeeperMarket:
+        onchain = self.stellar.market(cid)
+        if onchain is None:
+            state.stellar_created = False
+            return state
+        recovered = self._state_from_onchain(cid, onchain)
+        state.close_at = recovered.close_at
+        state.end_time = recovered.end_time
+        state.refund_after = recovered.refund_after
+        state.outcome_count = recovered.outcome_count
+        state.metadata_hash = recovered.metadata_hash
+        state.metadata_uri = recovered.metadata_uri
+        state.resolved = recovered.resolved
+        state.winning_outcome = recovered.winning_outcome
+        state.stellar_created = True
+        state.testnet_only = False
+        return state
 
     @staticmethod
     def _remember_message(state: KeeperMarket, message: RelayMessage) -> None:
@@ -851,6 +961,7 @@ class Keeper:
         state.attempts = 0
         state.next_attempt_at = 0
         state.last_error = None
+        state.quarantined = False
 
         if state.refund_after and now >= state.refund_after:
             raise KeeperSkip(
@@ -912,6 +1023,25 @@ class Keeper:
             state = KeeperMarket(condition_id=cid, stellar_market_id=cid[2:])
         state.attempts += 1
         state.last_error = f"{type(exc).__name__}: {exc}"
+        if state.attempts >= MAX_KEEPER_ATTEMPTS:
+            state.quarantined = True
+            state.next_attempt_at = 0
+            self.store.put(state)
+            self.alerts.send(
+                "keeper_quarantined",
+                {
+                    "condition_id": cid,
+                    "attempts": state.attempts,
+                    "error": state.last_error,
+                },
+            )
+            return KeeperResult(
+                cid,
+                "quarantined",
+                close_at=state.close_at or None,
+                refund_after=state.refund_after or None,
+                error=state.last_error,
+            )
         delay = min(300, 2 ** min(state.attempts, 8))
         state.next_attempt_at = self.clock() + delay
         self.store.put(state)
@@ -947,6 +1077,7 @@ class Web3Relay:
         receipt_timeout: int = 180,
         source_chain: str = "polygon-sepolia",
         relay_start_block: int = 0,
+        relay_log_range: int = 5_000,
     ) -> None:
         self.w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 30}))
         self.account = Account.from_key(private_key)
@@ -960,6 +1091,7 @@ class Web3Relay:
         self.receipt_timeout = receipt_timeout
         self.source_chain = source_chain
         self.relay_start_block = relay_start_block
+        self.relay_log_range = max(1, relay_log_range)
         self._gateway_address: str | None = None
 
     @property
@@ -994,10 +1126,12 @@ class Web3Relay:
 
     def message(self, condition_id: str, tx_hash: str | None = None) -> RelayMessage:
         if tx_hash is None:
+            latest = int(self.w3.eth.block_number)
+            start = max(self.relay_start_block, latest - self.relay_log_range + 1)
             logs = self.w3.eth.get_logs(
                 {
-                    "fromBlock": self.relay_start_block,
-                    "toBlock": "latest",
+                    "fromBlock": start,
+                    "toBlock": latest,
                     "address": self.relay.address,
                     "topics": [
                         RESULT_RELAYED_TOPIC,
@@ -1006,7 +1140,10 @@ class Web3Relay:
                 }
             )
             if not logs:
-                raise LookupError(f"no ResultRelayed log for {condition_id}")
+                raise LookupError(
+                    f"no ResultRelayed log for {condition_id} in "
+                    f"blocks {start}..{latest}"
+                )
             tx_hash = _hex_value(logs[-1]["transactionHash"])
         receipt = self.w3.eth.get_transaction_receipt(tx_hash)
         return decode_relay_message(
@@ -1089,7 +1226,26 @@ class StellarCurator:
         )
 
     def exists(self, condition_id: str) -> bool:
-        return self.view.market(normalize_condition_id(condition_id)[2:]) is not None
+        return self.market(condition_id) is not None
+
+    def market(self, condition_id: str) -> dict[str, Any] | None:
+        return self.view.market(normalize_condition_id(condition_id)[2:])
+
+    def close_early(self, condition_id: str) -> str:
+        params = [
+            SCVal.from_json_dict({"address": self.keypair.public_key}),
+            SCVal.from_json_dict(
+                {"bytes": normalize_condition_id(condition_id)[2:]}
+            ),
+        ]
+        assembled = self.client.invoke(
+            "close_betting_early",
+            params,
+            source=self.keypair.public_key,
+            signer=self.keypair,
+        )
+        result = assembled.sign_and_submit()
+        return submitted_tx_hash(assembled, result)
 
     def create(
         self,
@@ -1205,6 +1361,7 @@ def build_keeper(settings: Settings, dry_run: bool = False) -> Keeper:
         settings.keeper_relay_gas_wei,
         source_chain=settings.axelar_source_chain,
         relay_start_block=settings.relay_start_block,
+        relay_log_range=settings.relay_log_range,
     )
     stellar = StellarCurator(
         settings.clob_contract_id,

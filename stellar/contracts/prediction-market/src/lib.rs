@@ -46,6 +46,10 @@ const MIN_CLOSE_MARGIN: u64 = 24 * 60 * 60;
 /// keeper time to deliver a result. Once this passes, resolution is no longer
 /// accepted.
 const REFUND_GRACE: u64 = 7 * 24 * 60 * 60;
+/// Owner changes that redirect settlement authority are delayed. The owner
+/// can still pause immediately, but resolver/relay changes cannot be
+/// executed in the same transaction as the proposal.
+const ADMIN_DELAY: u64 = 2 * 24 * 60 * 60;
 
 const INSTANCE_TTL_THRESHOLD: u32 = 30 * 17_280;
 const INSTANCE_TTL_EXTEND_TO: u32 = 60 * 17_280;
@@ -88,12 +92,28 @@ pub struct Order {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingResolver {
+    pub resolver: Address,
+    pub eta: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingTrustedRelay {
+    pub address: String,
+    pub eta: u64,
+}
+
+#[contracttype]
 pub enum DataKey {
     Owner,
     Usdc,
     Resolver,
     Gateway,
     TrustedRelay(String),
+    PendingResolver,
+    PendingTrustedRelay(String),
     Paused,
     NextOrderId,
     Market(BytesN<32>),
@@ -144,6 +164,8 @@ pub enum ContractError {
     InvalidMetadata = 35,
     InvalidOutcomeCount = 36,
     InvalidSchedule = 37,
+    PendingChangeNotFound = 38,
+    AdminChangeNotReady = 39,
 }
 
 #[contractevent]
@@ -253,9 +275,32 @@ pub struct ResolverSet {
 }
 
 #[contractevent]
+pub struct ResolverProposed {
+    pub resolver: Address,
+    pub eta: u64,
+}
+
+#[contractevent]
+pub struct ResolverChangeCancelled {
+    pub resolver: Address,
+}
+
+#[contractevent]
 pub struct TrustedRelaySet {
     pub chain: String,
     pub address: String,
+}
+
+#[contractevent]
+pub struct TrustedRelayProposed {
+    pub chain: String,
+    pub address: String,
+    pub eta: u64,
+}
+
+#[contractevent]
+pub struct TrustedRelayChangeCancelled {
+    pub chain: String,
 }
 
 #[contractevent]
@@ -433,25 +478,135 @@ impl PredictionMarket {
         Ok(())
     }
 
-    pub fn set_resolver(env: &Env, resolver: Address) -> Result<(), ContractError> {
+    pub fn propose_resolver(env: &Env, resolver: Address) -> Result<(), ContractError> {
         read_owner(env).require_auth();
         touch_instance(env);
-        env.storage().instance().set(&DataKey::Resolver, &resolver);
-        ResolverSet { resolver }.publish(env);
+        let eta = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_DELAY)
+            .ok_or(ContractError::Overflow)?;
+        env.storage().instance().set(
+            &DataKey::PendingResolver,
+            &PendingResolver {
+                resolver: resolver.clone(),
+                eta,
+            },
+        );
+        ResolverProposed { resolver, eta }.publish(env);
         Ok(())
     }
 
-    pub fn set_trusted_relay(
+    pub fn execute_resolver_change(env: &Env) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let pending: PendingResolver = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingResolver)
+            .ok_or(ContractError::PendingChangeNotFound)?;
+        if env.ledger().timestamp() < pending.eta {
+            return Err(ContractError::AdminChangeNotReady);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::Resolver, &pending.resolver);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingResolver);
+        ResolverSet {
+            resolver: pending.resolver,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    pub fn cancel_resolver_change(env: &Env) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let pending: PendingResolver = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingResolver)
+            .ok_or(ContractError::PendingChangeNotFound)?;
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingResolver);
+        ResolverChangeCancelled {
+            resolver: pending.resolver,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    pub fn propose_trusted_relay(
         env: &Env,
         chain: String,
         address: String,
     ) -> Result<(), ContractError> {
         read_owner(env).require_auth();
         touch_instance(env);
+        let eta = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_DELAY)
+            .ok_or(ContractError::Overflow)?;
+        env.storage().instance().set(
+            &DataKey::PendingTrustedRelay(chain.clone()),
+            &PendingTrustedRelay {
+                address: address.clone(),
+                eta,
+            },
+        );
+        TrustedRelayProposed {
+            chain,
+            address,
+            eta,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    pub fn execute_trusted_relay_change(
+        env: &Env,
+        chain: String,
+    ) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let key = DataKey::PendingTrustedRelay(chain.clone());
+        let pending: PendingTrustedRelay = env
+            .storage()
+            .instance()
+            .get(&key)
+            .ok_or(ContractError::PendingChangeNotFound)?;
+        if env.ledger().timestamp() < pending.eta {
+            return Err(ContractError::AdminChangeNotReady);
+        }
         env.storage()
             .instance()
-            .set(&DataKey::TrustedRelay(chain.clone()), &address.clone());
-        TrustedRelaySet { chain, address }.publish(env);
+            .set(&DataKey::TrustedRelay(chain.clone()), &pending.address);
+        env.storage().instance().remove(&key);
+        TrustedRelaySet {
+            chain,
+            address: pending.address,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    pub fn cancel_trusted_relay_change(
+        env: &Env,
+        chain: String,
+    ) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let key = DataKey::PendingTrustedRelay(chain.clone());
+        let pending: Option<PendingTrustedRelay> = env.storage().instance().get(&key);
+        if pending.is_none() {
+            return Err(ContractError::PendingChangeNotFound);
+        }
+        env.storage().instance().remove(&key);
+        TrustedRelayChangeCancelled { chain }.publish(env);
         Ok(())
     }
 

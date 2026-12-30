@@ -199,6 +199,14 @@ The v7 CLOB is collateralized in Circle's official testnet USDC. Users need
 an official USDC trustline before they can receive, split, or trade. The v4 and
 v6 CLOBs and custom test USDC below are kept as historical deployments.
 
+The deployed v7 relay predates the nonzero `minGas` constructor guard
+(`minGas()` returns 0). Before production, call `setMinGas(0.01 ether)` as the
+relay owner or redeploy with `MIN_GAS`; the source now rejects zero.
+
+The v7 CLOB wasm also predates the timelocked resolver/relay setters in this
+tree. Redeploy the contract before relying on the timelock; the v7 wasm hash
+above is historical.
+
 ### CLOB v7: crossing/pro-rata complete sets (2026-12-27)
 
 CLOB v7 adds pro-rata settlement for crossing complete sets. It keeps official
@@ -396,7 +404,8 @@ already-created Stellar market, registered it on the relay, and reported `ready`
 The original Amoy relay still targets the legacy v2 settlement contract. Its
 destination change has a 2-day timelock, so a fresh relay was deployed with
 CLOB v4 as the immutable constructor destination. CLOB v4 then switched its
-trusted relay, which is an immediate owner call.
+trusted relay; the historical transaction used the retired immediate setter.
+New changes use the 2-day timelock.
 
 | Step | Transaction / address |
 | - | - |
@@ -480,5 +489,5 @@ needs a Mercury JWT because it reads Soroban RPC events directly.
 - Creator-hosted pools and creator fee policy.
 - Gamma metadata snapshots (the on-chain hash/URI anchor and indexer table are
   done; title/tags/images enrichment is still client-side).
-- An on-chain timelock for CLOB resolver/relay changes.
+- Owner rotation remains a multisig operational step.
 - Mainnet audit, legal review, and production monitoring.
