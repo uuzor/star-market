@@ -30,6 +30,13 @@ contract Deploy is Script {
 
         vm.startBroadcast(pk);
         relay = new PolymarketResultRelay(gateway, gasService, ctf, positionManager, destChain, destAddress);
+        // Configure a defensible minimum Axelar gas so the relay cannot be
+        // triggered with an effectively unfunded (zero-value) message. The
+        // constructor leaves minGas at zero, so a post-deployment configuration
+        // transaction is required to make the GasRequired/InsufficientGas checks
+        // meaningful.
+        uint256 minGas = 1_000_000_000_000_000; // 0.001 ETH
+        relay.setMinGas(minGas);
         vm.stopBroadcast();
 
         console2.log("Chain ID      :", block.chainid);

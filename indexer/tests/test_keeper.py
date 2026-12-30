@@ -15,6 +15,7 @@ from pm_indexer.keeper import (
     RelayMessage,
     StellarCurator,
     decode_relay_message,
+    normalize_condition_id,
 )
 from tests.helpers import MARKET_ID
 
@@ -100,11 +101,20 @@ class FakeStellar:
         self.is_created = False
         self.create_calls: list[tuple[str, int, int, int, int]] = []
         self.execute_calls: list[tuple[str, str, str, bytes]] = []
+        self.close_betting_early_calls: list[str] = []
+        self.market_configs: dict[str, dict[str, object]] = {}
         self.fail: Exception | None = None
         self.execute_fail: Exception | None = None
 
     def exists(self, condition_id: str) -> bool:
         return self.is_created
+
+    def market_config(self, condition_id: str) -> dict[str, object] | None:
+        return self.market_configs.get(normalize_condition_id(condition_id))
+
+    def close_betting_early(self, condition_id: str) -> str:
+        self.close_betting_early_calls.append(normalize_condition_id(condition_id))
+        return "stellar-close-betting-early-tx"
 
     def create(
         self,
@@ -717,8 +727,11 @@ def test_does_not_relay_result_before_end_time(tmp_path) -> None:
     result = keeper.run_once([CID])[0]
 
     assert result.status == "skipped"
-    assert "before the Stellar end time" in (result.error or "")
+    assert "betting closed" in (result.error or "")
+    assert "end_time" in (result.error or "")
     assert relay.relay_calls == []
+    # Betting was closed immediately even though settlement awaits end_time.
+    assert stellar.close_betting_early_calls == [CID]
 
 
 def test_ctf_outcome_mapping() -> None:
@@ -828,3 +841,104 @@ def test_skips_condition_absent_from_ctf(tmp_path) -> None:
     assert result.status == "skipped"
     assert "2..32 outcome CTF market" in (result.error or "")
     assert stellar.create_calls == []
+
+
+def test_closes_betting_early_when_ctf_result_available(tmp_path) -> None:
+    relay = FakeRelay()
+    stellar = FakeStellar()
+    stellar.is_created = True
+    keeper = _keeper(
+        tmp_path,
+        relay=relay,
+        stellar=stellar,
+        ctf=FakeCTF(outcome=0),
+    )
+
+    # The final CTF result is public before the Stellar end time: betting must
+    # close immediately, but settlement still awaits end_time.
+    result = keeper.run_once([CID])[0]
+    assert result.status == "skipped"
+    assert "betting closed" in (result.error or "")
+    assert "end_time" in (result.error or "")
+    assert stellar.close_betting_early_calls == [CID]
+    state = keeper.store.get(CID)
+    assert state is not None and state.betting_closed_early is True
+
+    # Re-running must not close betting again; still awaiting end_time.
+    result = keeper.run_once([CID])[0]
+    assert result.status == "skipped"
+    assert stellar.close_betting_early_calls == [CID]
+
+
+def test_settlement_proceeds_without_gamma_after_creation(tmp_path) -> None:
+    relay = FakeRelay()
+    stellar = FakeStellar()
+    stellar.is_created = True
+    gateway = FakeGateway()
+    gateway.approved_value = True
+    metadata = FakeMetadata()
+    keeper = _keeper(
+        tmp_path,
+        metadata=metadata,
+        relay=relay,
+        stellar=stellar,
+        ctf=FakeCTF(outcome=0),
+        gateway=gateway,
+    )
+
+    # Market is created while Gamma is available; a final result is public
+    # before end_time, so betting closes early and settlement is deferred.
+    first = keeper.run_once([CID])[0]
+    assert first.status == "skipped"
+    state = keeper.store.get(CID)
+    assert state is not None and state.stellar_created
+    assert state.betting_closed_early is True
+
+    # Gamma becomes unavailable. The already-created market must still settle:
+    # close betting (idempotent), relay, and execute once end_time arrives.
+    metadata.market = None
+    keeper.clock = lambda: int(VALID_END.timestamp())
+    result = keeper.run_once([CID])[0]
+
+    assert result.status == "executed"
+    assert stellar.close_betting_early_calls == [CID]  # not repeated
+    assert stellar.execute_calls == [
+        ("polygon-sepolia", "0xrelay-result-tx-3", "0xRelay", PAYLOAD)
+    ]
+
+
+def test_reconciles_on_chain_market_config(tmp_path) -> None:
+    relay = FakeRelay()
+    relay.is_registered = True
+    stellar = FakeStellar()
+    stellar.is_created = True
+    metadata = FakeMetadata(
+        PolymarketMarket(
+            condition_id=CID,
+            question="Q",
+            outcomes=("Yes", "No"),
+            end_date=VALID_END,
+        )
+    )
+    keeper = _keeper(tmp_path, metadata=metadata, relay=relay, stellar=stellar)
+
+    keeper.run_once([CID])
+    state = keeper.store.get(CID)
+    assert state is not None
+    gamma_end = state.end_time
+
+    # The deployed CLOB schedule is authoritative and overrides Gamma.
+    on_chain_end = int(VALID_END.timestamp()) + 10 * 24 * 60 * 60
+    stellar.market_configs[normalize_condition_id(CID)] = {
+        "close_at": state.close_at,
+        "end_time": on_chain_end,
+        "refund_after": on_chain_end + 7 * 24 * 60 * 60,
+        "outcome_count": 2,
+    }
+
+    keeper.run_once([CID])
+    state = keeper.store.get(CID)
+    assert state is not None
+    assert state.end_time == on_chain_end
+    assert state.refund_after == on_chain_end + 7 * 24 * 60 * 60
+    assert state.end_time != gamma_end

@@ -815,10 +815,11 @@ fn test_axelar_execute_resolves() {
     let chain = String::from_str(&h.env, "polygon-sepolia");
     let relay = String::from_str(&h.env, "0xrelay");
     let msg = String::from_str(&h.env, "msg-1");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.client.propose_trusted_relay(&chain, &relay);
     let p = payload(&h.env, &id, 0);
     h.approve("msg-1", &p);
-    h.advance(END_TIME);
+    h.advance(END_TIME); // past the two-day admin timelock
+    h.client.execute_trusted_relay(&chain);
     h.client.execute(&chain, &msg, &relay, &p);
     let m = h.client.market(&id).unwrap();
     assert!(m.resolved);
@@ -834,9 +835,12 @@ fn test_axelar_rejects_untrusted_sender() {
     let relay = String::from_str(&h.env, RELAY);
     let wrong = String::from_str(&h.env, "0xbad");
     let msg = String::from_str(&h.env, "msg-2");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.client.propose_trusted_relay(&chain, &relay);
     let p = payload(&h.env, &id, 0);
     h.approve_from("msg-2", &p, "0xbad");
+    // The admin timelock must elapse before the relay change is effective.
+    h.advance(END_TIME);
+    h.client.execute_trusted_relay(&chain);
     assert_err!(
         h.client.try_execute(&chain, &msg, &wrong, &p),
         ContractError::UntrustedSender
@@ -849,9 +853,11 @@ fn test_axelar_rejects_bad_payload() {
     let chain = String::from_str(&h.env, CHAIN);
     let relay = String::from_str(&h.env, RELAY);
     let msg = String::from_str(&h.env, "msg-3");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.client.propose_trusted_relay(&chain, &relay);
     let p = Bytes::new(&h.env);
     h.approve("msg-3", &p);
+    h.advance(END_TIME);
+    h.client.execute_trusted_relay(&chain);
     assert_err!(
         h.client.try_execute(&chain, &msg, &relay, &p),
         ContractError::InvalidPayload
@@ -862,13 +868,26 @@ fn test_axelar_rejects_bad_payload() {
 fn test_axelar_before_close_fails() {
     let h = setup();
     let id = market_id(&h.env, 23);
-    h.create(&id);
+    // Far-future close so the clock can pass the admin timelock while betting
+    // is still closed by the scheduled close_at.
+    let far_close = NOW + 500_000;
+    let far_end = far_close + 300_000;
+    let far_refund = far_end + 7 * 24 * 60 * 60;
+    let hash = BytesN::from_array(&h.env, &[0u8; 32]);
+    let uri = String::from_str(&h.env, "");
+    h.client
+        .create_market(&id, &2, &far_close, &far_end, &far_refund, &hash, &uri);
+
     let chain = String::from_str(&h.env, CHAIN);
     let relay = String::from_str(&h.env, RELAY);
     let msg = String::from_str(&h.env, "msg-4");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.client.propose_trusted_relay(&chain, &relay);
     let p = payload(&h.env, &id, 0);
     h.approve("msg-4", &p);
+    // Advance past the two-day admin timelock and execute the relay change,
+    // but the clock is still before the market's close_at.
+    h.advance(far_close - 100_000);
+    h.client.execute_trusted_relay(&chain);
     assert_err!(
         h.client.try_execute(&chain, &msg, &relay, &p),
         ContractError::TooEarly
@@ -895,10 +914,12 @@ fn test_axelar_before_end_time_fails() {
     let chain = String::from_str(&h.env, CHAIN);
     let relay = String::from_str(&h.env, RELAY);
     let msg = String::from_str(&h.env, "msg-end");
-    h.client.set_trusted_relay(&chain, &relay);
+    h.client.propose_trusted_relay(&chain, &relay);
     let p = payload(&h.env, &id, 0);
     h.approve("msg-end", &p);
-    h.advance(CLOSE);
+    // Advance past the two-day admin timelock but before end_time.
+    h.advance(END_TIME - 100_000);
+    h.client.execute_trusted_relay(&chain);
     assert_err!(
         h.client.try_execute(&chain, &msg, &relay, &p),
         ContractError::TooEarly
@@ -1272,13 +1293,14 @@ fn test_multi_outcome_payload_and_count_mismatch() {
     h.create_n(&id, 3);
     let chain = String::from_str(&h.env, CHAIN);
     let relay = String::from_str(&h.env, RELAY);
-    h.client.set_trusted_relay(&chain, &relay);
+    h.client.propose_trusted_relay(&chain, &relay);
+    h.advance(END_TIME); // past the two-day admin timelock
+    h.client.execute_trusted_relay(&chain);
 
     let good = payload_for(&h.env, &id, 3, 2);
     h.approve("multi-good", &good);
     let id2 = market_id(&h.env, 36);
     h.create_n(&id2, 3);
-    h.advance(END_TIME);
     h.client.execute(
         &chain,
         &String::from_str(&h.env, "multi-good"),
@@ -1312,4 +1334,87 @@ fn test_metadata_anchor_and_early_close() {
 
     h.client.close_betting_early(&h.owner, &id);
     assert_eq!(h.client.market(&id).unwrap().close_at, NOW);
+}
+
+#[test]
+fn test_timelock_resolver_execute_before_delay_fails() {
+    let h = setup();
+    let new_resolver = h.bob.clone();
+    h.client.propose_resolver(&new_resolver);
+    // The two-day admin timelock has not elapsed yet (now = NOW).
+    assert_err!(
+        h.client.try_execute_resolver(),
+        ContractError::AdminTimelockNotElapsed
+    );
+}
+
+#[test]
+fn test_timelock_resolver_propose_and_execute() {
+    let h = setup();
+    let new_resolver = h.bob.clone();
+    h.client.propose_resolver(&new_resolver);
+    h.advance(END_TIME); // past the two-day admin timelock
+    h.client.execute_resolver();
+    assert_eq!(h.client.resolver(&h.env), new_resolver);
+}
+
+#[test]
+fn test_timelock_resolver_cancel() {
+    let h = setup();
+    let new_resolver = h.bob.clone();
+    h.client.propose_resolver(&new_resolver);
+    h.client.cancel_resolver();
+    assert_err!(
+        h.client.try_execute_resolver(),
+        ContractError::NoPendingChange
+    );
+}
+
+#[test]
+fn test_timelock_execute_with_no_pending_change_fails() {
+    let h = setup();
+    assert_err!(
+        h.client.try_execute_resolver(),
+        ContractError::NoPendingChange
+    );
+}
+
+#[test]
+fn test_timelock_trusted_relay_execute_before_delay_fails() {
+    let h = setup();
+    let chain = String::from_str(&h.env, CHAIN);
+    let relay = String::from_str(&h.env, RELAY);
+    h.client.propose_trusted_relay(&chain, &relay);
+    assert_err!(
+        h.client.try_execute_trusted_relay(&chain),
+        ContractError::AdminTimelockNotElapsed
+    );
+}
+
+#[test]
+fn test_timelock_trusted_relay_propose_and_execute() {
+    let h = setup();
+    let chain = String::from_str(&h.env, CHAIN);
+    let relay = String::from_str(&h.env, RELAY);
+    h.client.propose_trusted_relay(&chain, &relay);
+    h.advance(END_TIME); // past the two-day admin timelock
+    h.client.execute_trusted_relay(&chain);
+    assert_eq!(
+        h.client.trusted_relay(&chain),
+        Some(String::from_str(&h.env, RELAY))
+    );
+}
+
+#[test]
+fn test_timelock_trusted_relay_cancel() {
+    let h = setup();
+    let chain = String::from_str(&h.env, CHAIN);
+    let relay = String::from_str(&h.env, RELAY);
+    h.client.propose_trusted_relay(&chain, &relay);
+    h.client.cancel_trusted_relay(&chain);
+    assert_err!(
+        h.client.try_execute_trusted_relay(&chain),
+        ContractError::NoPendingChange
+    );
+    assert_eq!(h.client.trusted_relay(&chain), None);
 }

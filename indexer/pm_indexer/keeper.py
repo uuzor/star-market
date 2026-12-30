@@ -378,6 +378,8 @@ class ConditionalTokensReader(Protocol):
 class StellarMarketService(Protocol):
     def exists(self, condition_id: str) -> bool: ...
 
+    def market_config(self, condition_id: str) -> dict[str, Any] | None: ...
+
     def create(
         self,
         condition_id: str,
@@ -422,6 +424,10 @@ class KeeperMarket:
     stellar_created: bool = False
     relay_registered: bool = False
     relayed: bool = False
+    # True once the keeper has instructed the CLOB to stop betting because a
+    # final Polymarket result is publicly available. Settlement still waits for
+    # end_time; this only removes the known-result trading window.
+    betting_closed_early: bool = False
     relay_tx: str = ""
     relay_message_id: str = ""
     relay_source_chain: str = ""
@@ -586,10 +592,13 @@ class Keeper:
         return results
 
     def _process(self, cid: str) -> KeeperResult:
-        market = self.metadata.fetch(cid)
         state = self.store.get(cid)
         now = self.clock()
+
         if state is None or state.close_at == 0:
+            # Initial market creation: Gamma metadata is required to build the
+            # market. A missing or invalid source is a genuine skip here.
+            market = self.metadata.fetch(cid)
             if market.version.startswith("v2"):
                 raise KeeperSkip(
                     "Polymarket V2/PositionManager markets are not supported"
@@ -654,7 +663,20 @@ class Keeper:
                 testnet_only=testnet_only,
             )
         else:
-            state.question = market.question or state.question
+            # Existing state: on-chain configuration is authoritative. Reconcile
+            # the schedule from the deployed CLOB so the keeper cannot drift
+            # from the values the contract actually enforces. Gamma metadata is
+            # only used to enrich the question and must never block settlement.
+            self._reconcile_on_chain_config(cid, state)
+            try:
+                market = self.metadata.fetch(cid)
+                state.question = market.question or state.question
+            except Exception as exc:  # Gamma down must not halt settlement
+                log.warning(
+                    "Gamma metadata unavailable for %s; proceeding with stored state: %s",
+                    cid,
+                    exc,
+                )
 
         if self.dry_run:
             return KeeperResult(
@@ -741,9 +763,17 @@ class Keeper:
             else:
                 outcome = self.ctf.outcome(cid)
                 if outcome is not None:
-                    if now < (state.end_time or state.close_at):
+                    # A final result is publicly available on Polymarket. Close
+                    # betting immediately so no one can trade against a known
+                    # outcome, even though settlement still waits for end_time.
+                    if not state.betting_closed_early:
+                        self.stellar.close_betting_early(cid)
+                        state.betting_closed_early = True
+                        self.store.put(state)
+                    if now < state.end_time:
                         raise KeeperSkip(
-                            "CTF result is available before the Stellar end time"
+                            "CTF result available; betting closed, awaiting "
+                            "Stellar end_time before settlement"
                         )
                     if now >= state.refund_after:
                         raise KeeperSkip(
@@ -790,6 +820,49 @@ class Keeper:
             stellar_tx=stellar_tx,
             relay_tx=relay_tx,
         )
+
+    def _reconcile_on_chain_config(self, cid: str, state: KeeperMarket) -> None:
+        """Reconcile keeper scheduling with the deployed CLOB's actual config.
+
+        The on-chain market is authoritative for close_at, end_time,
+        refund_after and outcome_count. The keeper's local schedule is only a
+        cache; if it disagrees with the contract, execution and refund decisions
+        would be made against the wrong clock. Nothing is changed if the
+        on-chain read fails or returns incomplete data.
+        """
+        try:
+            config = self.stellar.market_config(cid)
+        except Exception as exc:  # RPC lag must not halt settlement
+            log.warning(
+                "Could not read on-chain market config for %s: %s", cid, exc
+            )
+            return
+        if not config:
+            return
+
+        def field(name: str) -> int | None:
+            value = config.get(name)
+            if value is None:
+                return None
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+
+        close_at = field("close_at")
+        end_time = field("end_time")
+        refund_after = field("refund_after")
+        outcome_count = field("outcome_count")
+
+        if close_at is not None:
+            state.close_at = close_at
+        if end_time is not None:
+            state.end_time = end_time
+        if refund_after is not None:
+            state.refund_after = refund_after
+        if outcome_count is not None:
+            state.outcome_count = outcome_count
+        self.store.put(state)
 
     @staticmethod
     def _remember_message(state: KeeperMarket, message: RelayMessage) -> None:
@@ -1138,6 +1211,38 @@ class StellarCurator:
         ]
         assembled = self.client.invoke(
             "execute",
+            params,
+            source=self.keypair.public_key,
+            signer=self.keypair,
+        )
+        result = assembled.sign_and_submit()
+        return submitted_tx_hash(assembled, result)
+
+    def market_config(self, condition_id: str) -> dict[str, Any] | None:
+        """Read the deployed market's actual scheduling config.
+
+        Returns None when the market does not exist on-chain. The dict keys
+        mirror the Soroban `Market` struct fields (close_at, end_time,
+        refund_after, outcome_count, ...).
+        """
+        return self.view.market(normalize_condition_id(condition_id)[2:])
+
+    def close_betting_early(self, condition_id: str) -> str:
+        """Instruct the CLOB to stop betting immediately (close_at = now).
+
+        Only the market owner may move close_at earlier. The keeper's Stellar
+        secret is the owner key used to create markets, so it is authorized
+        here. The contract ignores the call if betting is already closed.
+        """
+        caller = str(self.keypair.public_key)
+        params = [
+            SCVal.from_json_dict({"address": caller}),
+            SCVal.from_json_dict(
+                {"bytes": normalize_condition_id(condition_id)[2:]}
+            ),
+        ]
+        assembled = self.client.invoke(
+            "close_betting_early",
             params,
             source=self.keypair.public_key,
             signer=self.keypair,

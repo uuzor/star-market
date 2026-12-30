@@ -42,6 +42,9 @@ const MAX_CLOSE_DELAY: u64 = 365 * 24 * 60 * 60;
 const MIN_LEAD_TIME: u64 = 72 * 60 * 60;
 /// Betting must stop at least this long before Polymarket's result time.
 const MIN_CLOSE_MARGIN: u64 = 24 * 60 * 60;
+/// Owner-initiated admin changes (resolver, trusted relay) become effective
+/// only after this delay, with a cancel window in between.
+const ADMIN_TIMELOCK: u64 = 2 * 24 * 60 * 60;
 /// Refunds cannot start until this long after the result time, giving the
 /// keeper time to deliver a result. Once this passes, resolution is no longer
 /// accepted.
@@ -92,8 +95,12 @@ pub enum DataKey {
     Owner,
     Usdc,
     Resolver,
+    PendingResolver,
+    ResolverEta,
     Gateway,
     TrustedRelay(String),
+    PendingTrustedRelay(String),
+    TrustedRelayEta(String),
     Paused,
     NextOrderId,
     Market(BytesN<32>),
@@ -144,6 +151,10 @@ pub enum ContractError {
     InvalidMetadata = 35,
     InvalidOutcomeCount = 36,
     InvalidSchedule = 37,
+    /// No proposed admin change is pending.
+    NoPendingChange = 38,
+    /// The admin timelock has not yet elapsed.
+    AdminTimelockNotElapsed = 39,
 }
 
 #[contractevent]
@@ -256,6 +267,38 @@ pub struct ResolverSet {
 pub struct TrustedRelaySet {
     pub chain: String,
     pub address: String,
+}
+
+#[contractevent]
+pub struct ResolverProposed {
+    pub resolver: Address,
+    pub eta: u64,
+}
+
+#[contractevent]
+pub struct ResolverExecuted {
+    pub resolver: Address,
+}
+
+#[contractevent]
+pub struct ResolverCancelled {}
+
+#[contractevent]
+pub struct TrustedRelayProposed {
+    pub chain: String,
+    pub address: String,
+    pub eta: u64,
+}
+
+#[contractevent]
+pub struct TrustedRelayExecuted {
+    pub chain: String,
+    pub address: String,
+}
+
+#[contractevent]
+pub struct TrustedRelayCancelled {
+    pub chain: String,
 }
 
 #[contractevent]
@@ -433,25 +476,151 @@ impl PredictionMarket {
         Ok(())
     }
 
-    pub fn set_resolver(env: &Env, resolver: Address) -> Result<(), ContractError> {
+    pub fn propose_resolver(
+        env: &Env,
+        new_resolver: Address,
+    ) -> Result<(), ContractError> {
         read_owner(env).require_auth();
         touch_instance(env);
-        env.storage().instance().set(&DataKey::Resolver, &resolver);
-        ResolverSet { resolver }.publish(env);
+        let eta = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_TIMELOCK)
+            .ok_or(ContractError::Overflow)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::PendingResolver, &new_resolver);
+        env.storage()
+            .instance()
+            .set(&DataKey::ResolverEta, &eta);
+        ResolverProposed {
+            resolver: new_resolver,
+            eta,
+        }
+        .publish(env);
         Ok(())
     }
 
-    pub fn set_trusted_relay(
+    /// Finalize a proposed resolver change once the timelock has elapsed.
+    /// Callable by the owner.
+    pub fn execute_resolver(env: &Env) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let pending = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingResolver)
+            .ok_or(ContractError::NoPendingChange)?;
+        let eta = env
+            .storage()
+            .instance()
+            .get(&DataKey::ResolverEta)
+            .unwrap_or(0);
+        if env.ledger().timestamp() < eta {
+            return Err(ContractError::AdminTimelockNotElapsed);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::Resolver, &pending);
+        env.storage().instance().remove(&DataKey::PendingResolver);
+        env.storage().instance().remove(&DataKey::ResolverEta);
+        ResolverExecuted { resolver: pending }.publish(env);
+        Ok(())
+    }
+
+    /// Cancel a proposed resolver change before the timelock elapses.
+    pub fn cancel_resolver(env: &Env) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        if env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingResolver)
+            .is_none()
+        {
+            return Err(ContractError::NoPendingChange);
+        }
+        env.storage().instance().remove(&DataKey::PendingResolver);
+        env.storage().instance().remove(&DataKey::ResolverEta);
+        ResolverCancelled {}.publish(env);
+        Ok(())
+    }
+
+    pub fn propose_trusted_relay(
         env: &Env,
         chain: String,
         address: String,
     ) -> Result<(), ContractError> {
         read_owner(env).require_auth();
         touch_instance(env);
+        let eta = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_TIMELOCK)
+            .ok_or(ContractError::Overflow)?;
         env.storage()
             .instance()
-            .set(&DataKey::TrustedRelay(chain.clone()), &address.clone());
-        TrustedRelaySet { chain, address }.publish(env);
+            .set(&DataKey::PendingTrustedRelay(chain.clone()), &address.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::TrustedRelayEta(chain.clone()), &eta);
+        TrustedRelayProposed {
+            chain,
+            address,
+            eta,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    /// Finalize a proposed trusted-relay change once the timelock has elapsed.
+    /// Callable by the owner.
+    pub fn execute_trusted_relay(
+        env: &Env,
+        chain: String,
+    ) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let key = DataKey::PendingTrustedRelay(chain.clone());
+        let pending = env
+            .storage()
+            .instance()
+            .get(&key)
+            .ok_or(ContractError::NoPendingChange)?;
+        let eta_key = DataKey::TrustedRelayEta(chain.clone());
+        let eta = env.storage().instance().get(&eta_key).unwrap_or(0);
+        if env.ledger().timestamp() < eta {
+            return Err(ContractError::AdminTimelockNotElapsed);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::TrustedRelay(chain.clone()), &pending);
+        env.storage().instance().remove(&key);
+        env.storage().instance().remove(&eta_key);
+        TrustedRelayExecuted {
+            chain,
+            address: pending,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    /// Cancel a proposed trusted-relay change before the timelock elapses.
+    pub fn cancel_trusted_relay(
+        env: &Env,
+        chain: String,
+    ) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let key = DataKey::PendingTrustedRelay(chain.clone());
+        if env.storage().instance().get(&key).is_none() {
+            return Err(ContractError::NoPendingChange);
+        }
+        env.storage().instance().remove(&key);
+        env.storage()
+            .instance()
+            .remove(&DataKey::TrustedRelayEta(chain));
+        TrustedRelayCancelled { chain }.publish(env);
         Ok(())
     }
 

@@ -260,6 +260,16 @@ contract PolymarketResultRelayTest is Test {
         relay.relayResult(MARKET);
     }
 
+    function test_MinGas_DefaultsToZero() public {
+        // The constructor does not initialize minGas, so a freshly deployed
+        // relay accepts any positive payment unless setMinGas is called after
+        // deployment (as the deployment script now does).
+        assertEq(relay.minGas(), 0);
+        _registerResolved(MARKET, 1, 0);
+        relay.relayResult{value: 1 wei}(MARKET);
+        assertTrue(relay.relayed(MARKET));
+    }
+
     function test_Relay_RevertsBelowMinGas() public {
         _registerResolved(MARKET, 1, 0);
         vm.prank(curator);
