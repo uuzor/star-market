@@ -83,6 +83,16 @@ function loadPersisted(): PersistedState | null {
   }
 }
 
+function mergeLiveMarket(next: Market, cached?: Market): Market {
+  if (!cached) return next;
+  return {
+    ...next,
+    commentCount: Math.max(next.commentCount, cached.commentCount, cached.comments.length),
+    comments: cached.comments,
+    holders: next.holders.length ? next.holders : cached.holders,
+  };
+}
+
 export default function App() {
   const saved = useMemo(() => loadPersisted(), []);
   const [markets, setMarkets] = useState<Market[]>([]);
@@ -138,18 +148,29 @@ export default function App() {
   const refreshMarkets = useCallback(async () => {
     setMarketsError(null);
     try {
-      const next = await fetchLiveMarkets();
-      setMarkets(next);
+      let next = await fetchLiveMarkets();
+      if (selectedMarketId) {
+        const detail = await fetchLiveMarket(selectedMarketId).catch(() => null);
+        if (detail) {
+          next = next.map((market) =>
+            market.id === detail.id ? mergeLiveMarket(detail, market) : market,
+          );
+        }
+      }
+      setMarkets((previous) => {
+        const previousById = new Map(previous.map((market) => [market.id, market]));
+        return next.map((market) => mergeLiveMarket(market, previousById.get(market.id)));
+      });
       setActivity(await fetchActivityForMarkets(next, 50, address));
       setSelectedMarketId((current) =>
-        next.some((market) => market.id === current) ? current : current || next[0]?.id || '',
+        next.some((market) => market.id === current) ? current : next[0]?.id || '',
       );
     } catch (cause) {
       setMarketsError(cause instanceof Error ? cause.message : 'Could not load markets');
     } finally {
       setMarketsLoading(false);
     }
-  }, [address]);
+  }, [address, selectedMarketId]);
 
   const refreshUserData = useCallback(async () => {
     if (!address) {
@@ -212,13 +233,14 @@ export default function App() {
     setSelectedMarketId(marketId);
     setRoute('market');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (markets.some((market) => market.id === marketId)) return;
     setMarketsError(null);
     void fetchLiveMarket(marketId)
       .then((next) => {
         setMarkets((previous) =>
           previous.some((market) => market.id === next.id)
-            ? previous.map((market) => (market.id === next.id ? next : market))
+            ? previous.map((market) =>
+                market.id === next.id ? mergeLiveMarket(next, market) : market,
+              )
             : [next, ...previous],
         );
       })
@@ -583,7 +605,9 @@ export default function App() {
     if (!selectedMarket) return;
     const next = await fetchLiveMarket(selectedMarket.id);
     setMarkets((previous) =>
-      previous.map((market) => (market.id === next.id ? next : market)),
+      previous.map((market) =>
+        market.id === next.id ? mergeLiveMarket(next, market) : market,
+      ),
     );
     if (address) {
       const [position, orders] = await Promise.all([
