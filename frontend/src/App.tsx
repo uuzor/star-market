@@ -145,6 +145,11 @@ export default function App() {
     [markets, selectedMarketId],
   );
 
+  const discoverableMarkets = useMemo(
+    () => markets.filter((market) => !market.resolved && market.status !== 'closed'),
+    [markets],
+  );
+
   const refreshMarkets = useCallback(async () => {
     setMarketsError(null);
     try {
@@ -652,7 +657,7 @@ export default function App() {
       <main className="flex-1">
         {route === 'markets' && (
           <MarketsHome
-            markets={markets}
+            markets={discoverableMarkets}
             activeCategory={activeCategory}
             searchFilter={searchFilter}
             bookmarks={bookmarks}
