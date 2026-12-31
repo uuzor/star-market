@@ -198,9 +198,11 @@ export default function App() {
   useEffect(() => {
     if (!address) return;
     const refresh = () => void refreshUserData();
+    const timer = window.setInterval(refresh, 20_000);
     window.addEventListener('focus', refresh);
     window.addEventListener('star-market:refresh-balance', refresh);
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('star-market:refresh-balance', refresh);
     };
@@ -289,7 +291,7 @@ export default function App() {
       const candidates = await fetchMarketOrders(params.market.id, {
         status: 'open',
         limit: 200,
-      });
+      }).catch(() => [] as ApiOrder[]);
       const opposite = params.action === 'Buy' ? SIDE_SELL : SIDE_BUY;
       const crossing = candidates
         .filter(
@@ -400,6 +402,10 @@ export default function App() {
     side: 'Yes' | 'No';
     amount: number;
   }): Promise<boolean> => {
+    if (isTradingClosed(market)) {
+      showToast('Trading is closed for this market.');
+      return false;
+    }
     try {
       const outcomeIndex =
         market.type === 'binary'
@@ -447,6 +453,10 @@ export default function App() {
     try {
       const market = markets.find((item) => item.id === position.marketId);
       if (!market) throw new Error('Market is no longer indexed');
+      if (isTradingClosed(market)) {
+        showToast('Trading is closed for this market.');
+        return;
+      }
       const outcomeIndex = Number(position.outcomeId);
       const book = await fetchApiBook(market.id);
       const outcomeBook = book.outcomes?.find((item) => item.outcome === outcomeIndex);
