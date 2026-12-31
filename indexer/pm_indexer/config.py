@@ -55,6 +55,7 @@ class Settings:
     axelar_gateway_id: str = ""
     axelar_source_chain: str = ""
     relay_start_block: int = 0
+    relay_log_range: int = 5_000
     keeper_evm_private_key: str | None = field(default=None, repr=False)
     keeper_stellar_secret: str | None = field(default=None, repr=False)
     keeper_state_path: str = "./keeper-state.json"
@@ -136,6 +137,9 @@ class Settings:
             ).strip(),
             relay_start_block=max(
                 0, int(os.getenv("RELAY_START_BLOCK", "0"))
+            ),
+            relay_log_range=max(
+                1, int(os.getenv("RELAY_LOG_RANGE", "5000"))
             ),
             keeper_evm_private_key=(
                 os.getenv("KEEPER_EVM_PRIVATE_KEY", "").strip()
@@ -231,7 +235,7 @@ class Settings:
                 missing.append(name)
         if missing:
             raise RuntimeError(f"missing keeper config: {', '.join(missing)}")
-        if self.keeper_refund_grace < 7 * 24 * 60 * 60:
-            raise RuntimeError("KEEPER_REFUND_GRACE_SECONDS must be at least 7 days")
+        if self.keeper_refund_grace != 7 * 24 * 60 * 60:
+            raise RuntimeError("KEEPER_REFUND_GRACE_SECONDS must be exactly 7 days")
         if self.keeper_min_close_delay < 24 * 60 * 60:
             raise RuntimeError("KEEPER_MIN_CLOSE_DELAY_SECONDS must be at least 24 hours")

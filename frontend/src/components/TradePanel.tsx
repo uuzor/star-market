@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Minus, Plus } from 'lucide-react';
 import type { Market, MarketOutcome, OrderBook, Position } from '../types';
 import { formatCents, formatCurrency, formatShares } from '../utils/format';
+import { isTradingClosed } from '../lib/marketStatus';
 import { MarketThumb } from './MarketThumb';
 import { useStellarWallet } from '../wallet/StellarWallet';
 
@@ -63,8 +64,15 @@ export function TradePanel({
   );
   const [limitSharesStr, setLimitSharesStr] = useState('100');
   const [expiration, setExpiration] = useState<'GTC' | 'End of Day'>('GTC');
+  const [limitPriceTouched, setLimitPriceTouched] = useState(false);
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1_000));
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1_000)), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const tradeLabel = market.type === 'binary' ? side : outcome.label;
   const binaryYes = market.outcomes[0];
@@ -85,6 +93,7 @@ export function TradePanel({
   useEffect(() => {
     if (limitPriceOverride !== null && limitPriceOverride !== undefined) {
       setLimitPrice(Math.max(1, Math.min(99, limitPriceOverride)));
+      setLimitPriceTouched(true);
       setErrorMsg('');
     }
   }, [limitPriceOverride]);
@@ -92,10 +101,23 @@ export function TradePanel({
   useEffect(() => {
     if (limitPriceOverride === null || limitPriceOverride === undefined) {
       setLimitPrice(marketPriceCents);
+      setLimitPriceTouched(false);
     }
-  }, [outcome.id, side, marketPriceCents, limitPriceOverride]);
+  }, [outcome.id, side, limitPriceOverride]);
+
+  useEffect(() => {
+    if (!limitPriceTouched && limitPriceOverride == null) {
+      setLimitPrice(marketPriceCents);
+    }
+  }, [marketPriceCents, limitPriceTouched, limitPriceOverride]);
 
   const effectivePrice = orderType === 'Limit' ? limitPrice : marketPriceCents;
+  const tradingClosed = isTradingClosed(market, now);
+  const heldShares = ownedPosition
+    ? market.type === 'binary' && ownedPosition.side !== side
+      ? 0
+      : ownedPosition.shares
+    : 0;
   const amountUsd = Math.max(0, Number.parseFloat(amountStr) || 0);
   const limitShares = Math.max(0, Number.parseFloat(limitSharesStr) || 0);
 
@@ -134,6 +156,10 @@ export function TradePanel({
     setErrorMsg('');
     setSuccessMsg('');
     if (busy) return;
+    if (tradingClosed) {
+      setErrorMsg('Trading is closed for this market.');
+      return;
+    }
 
     if (computedShares <= 0 || computedCost <= 0) {
       setErrorMsg('Enter an amount greater than 0.');
@@ -145,15 +171,14 @@ export function TradePanel({
       return;
     }
 
-    if (action === 'Buy' && orderType === 'Market' && computedCost > cashBalance) {
+    if (action === 'Buy' && computedCost > cashBalance) {
       setErrorMsg('Insufficient USDC balance.');
       return;
     }
 
     if (action === 'Sell') {
-      const held = ownedPosition && ownedPosition.side === side ? ownedPosition.shares : 0;
-      if (computedShares > held) {
-        setErrorMsg(`You only hold ${formatShares(held)} ${side} shares to sell.`);
+      if (computedShares > heldShares) {
+        setErrorMsg(`You only hold ${formatShares(heldShares)} shares to sell.`);
         return;
       }
     }
@@ -175,7 +200,7 @@ export function TradePanel({
       setSuccessMsg(
         orderType === 'Limit'
           ? `Limit ${action.toLowerCase()} order placed at ${effectivePrice}¢`
-          : `${action === 'Buy' ? 'Bought' : 'Sold'} ${formatShares(computedShares)} ${side} shares`,
+          : `Order submitted · ${formatShares(computedShares)} ${side} shares`,
       );
       setTimeout(() => setSuccessMsg(''), 2400);
     }
@@ -315,7 +340,7 @@ export function TradePanel({
             <span className="text-[11px] font-medium text-[#6B7280] dark:text-[#94A3B8] tabular-nums">
               {action === 'Buy'
                 ? `Balance: ${formatCurrency(cashBalance)}`
-                : `Owned: ${formatShares(ownedPosition && ownedPosition.side === side ? ownedPosition.shares : 0)}`}
+                : `Owned: ${formatShares(heldShares)}`}
             </span>
           </div>
 
@@ -364,12 +389,11 @@ export function TradePanel({
               </>
             ) : (
               [25, 50, 75, 100].map((pct) => {
-                const held = ownedPosition && ownedPosition.side === side ? ownedPosition.shares : 0;
                 return (
                   <button
                     key={pct}
                     type="button"
-                    onClick={() => setAmountStr(String(Math.floor((held * pct) / 100)))}
+                    onClick={() => setAmountStr(String(Math.floor((heldShares * pct) / 100)))}
                     className="h-7 rounded-md border border-[#E5E7EB] dark:border-[#33465D] bg-[#F8F9FA] dark:bg-[#1A2836] hover:bg-[#EBEDF0] dark:hover:bg-[#283B4E] text-[11px] font-semibold tabular-nums text-[#374151] dark:text-[#CBD5E1] cursor-pointer"
                   >
                     {pct}%
@@ -388,7 +412,10 @@ export function TradePanel({
             <div className="flex items-center rounded-lg border border-[#D1D5DB] dark:border-[#394D63] bg-white dark:bg-[#16222E] overflow-hidden">
               <button
                 type="button"
-                onClick={() => setLimitPrice((p) => Math.max(1, p - 1))}
+                onClick={() => {
+                  setLimitPriceTouched(true);
+                  setLimitPrice((p) => Math.max(1, p - 1));
+                }}
                 aria-label="Decrease limit price"
                 className="w-8 h-9 flex items-center justify-center text-[#6B7280] hover:bg-[#F4F5F7] dark:hover:bg-[#27384B] cursor-pointer"
               >
@@ -399,7 +426,10 @@ export function TradePanel({
               </span>
               <button
                 type="button"
-                onClick={() => setLimitPrice((p) => Math.min(99, p + 1))}
+                onClick={() => {
+                  setLimitPriceTouched(true);
+                  setLimitPrice((p) => Math.min(99, p + 1));
+                }}
                 aria-label="Increase limit price"
                 className="w-8 h-9 flex items-center justify-center text-[#6B7280] hover:bg-[#F4F5F7] dark:hover:bg-[#27384B] cursor-pointer"
               >
@@ -487,7 +517,7 @@ export function TradePanel({
       <button
         type="button"
         onClick={() => void handleSubmit()}
-        disabled={busy}
+        disabled={busy || tradingClosed}
         className={`w-full h-11 rounded-lg text-sm font-bold text-white transition-colors cursor-pointer disabled:opacity-60 ${
           side === 'Yes'
             ? 'bg-[#0F9D58] hover:bg-[#0B8043]'
@@ -496,9 +526,11 @@ export function TradePanel({
       >
         {busy
           ? 'Confirm in Freighter…'
-          : orderType === 'Limit'
-            ? `Place Limit ${action} ${tradeLabel}`
-            : `${action} ${tradeLabel} · ${formatCurrency(computedCost)}`}
+          : tradingClosed
+            ? 'Trading closed'
+            : orderType === 'Limit'
+              ? `Place Limit ${action} ${tradeLabel}`
+              : `${action} ${tradeLabel} · ${formatCurrency(computedCost)}`}
       </button>
 
       <p className="text-[11px] text-center text-[#6B7280] dark:text-[#94A3B8] mt-2.5">

@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -272,7 +272,11 @@ class Ingestor:
             self._resolve(session, p, event_id)
         elif name in {"redeemed", "refunded"}:
             self._redeem(session, p, event_id)
-        # paused_set, resolver_set, trusted_relay_set are operational metadata.
+        elif name == "betting_closed_early":
+            self._close_betting_early(session, p, event_id)
+        elif name == "paused_set":
+            self._paused(session, p)
+        # resolver_set, trusted_relay_set are operational metadata.
 
     def _market(
         self,
@@ -297,6 +301,7 @@ class Ingestor:
                 end_time=end_time or 0,
                 refund_after=refund_after or 0,
                 resolved=False,
+                paused=_paused_value(session),
                 supplies=[0] * count,
                 yes_supply=0,
                 no_supply=0,
@@ -314,18 +319,29 @@ class Ingestor:
                 market.created_event_id is None or event_id > market.created_event_id
             )
             if is_latest_creation:
+                # A redeployed CLOB starts every market at zero. Keep the
+                # previous deployment's history out of the active book.
+                session.execute(delete(Order).where(Order.market_id == market_id))
+                session.execute(delete(Position).where(Position.market_id == market_id))
+                session.execute(delete(CompleteSet).where(CompleteSet.market_id == market_id))
+                session.execute(delete(Trade).where(Trade.market_id == market_id))
                 market.created_event_id = event_id
-                if close_at:
-                    market.close_at = close_at
-                if end_time:
-                    market.end_time = end_time
-                if refund_after:
-                    market.refund_after = refund_after
-                if metadata_hash:
-                    market.metadata_hash = _hash_value(metadata_hash)
-                if metadata_uri:
-                    market.metadata_uri = metadata_uri
-            if outcome_count is not None and market.outcome_count != count:
+                market.updated_event_id = event_id
+                market.created_at = utcnow()
+                market.outcome_count = count
+                market.supplies = [0] * count
+                market.yes_supply = 0
+                market.no_supply = 0
+                market.collateral = 0
+                market.resolved = False
+                market.paused = _paused_value(session)
+                market.winning_outcome = None
+                market.close_at = close_at or market.close_at
+                market.end_time = end_time or market.end_time
+                market.refund_after = refund_after or market.refund_after
+                market.metadata_hash = _hash_value(metadata_hash) or market.metadata_hash
+                market.metadata_uri = metadata_uri or market.metadata_uri
+            elif outcome_count is not None and market.outcome_count != count:
                 market.outcome_count = count
         if not market.supplies or len(market.supplies) != market.outcome_count:
             market.supplies = [0] * market.outcome_count
@@ -549,6 +565,28 @@ class Ingestor:
                 pos.balance = 0
                 pos.updated_event_id = event_id
         market.collateral = max(0, market.collateral - payout)
+
+    def _close_betting_early(
+        self, session: Session, p: dict[str, Any], event_id: int
+    ) -> None:
+        market = self._market(session, p["market_id"], event_id=event_id)
+        market.close_at = int(p["closed_at"])
+        market.updated_event_id = event_id
+
+    def _paused(self, session: Session, p: dict[str, Any]) -> None:
+        paused = bool(p.get("paused"))
+        state = session.get(SyncState, "paused")
+        if state is None:
+            session.add(SyncState(key="paused", value="1" if paused else "0"))
+        else:
+            state.value = "1" if paused else "0"
+        for market in session.execute(select(Market)).scalars():
+            market.paused = paused
+
+
+def _paused_value(session: Session) -> bool:
+    state = session.get(SyncState, "paused")
+    return state is not None and state.value == "1"
 
 
 def _supply(market: Market, outcome: int) -> int:

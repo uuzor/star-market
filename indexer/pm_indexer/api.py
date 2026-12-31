@@ -112,6 +112,7 @@ def _market_dict(
         "end_time": market.end_time,
         "refund_after": market.refund_after,
         "resolved": market.resolved,
+        "paused": market.paused,
         "winning_outcome": market.winning_outcome,
         "supplies": supplies,
         # Binary compatibility fields.
@@ -134,6 +135,8 @@ def _market_status(market: Market, now: int | None = None) -> str:
     stamp = now or int(time.time())
     if market.refund_after and stamp >= market.refund_after:
         return "refundable"
+    if market.paused:
+        return "paused"
     if stamp >= market.close_at:
         return "closed"
     return "open"
@@ -170,12 +173,16 @@ def _settlement_stage(
             return "executed"
         if status in {"approval_pending", "execution_pending"}:
             return status
+        if status == "relay_retried":
+            return "relayed"
         if relay_tx:
             return "relayed"
         return status
     if status == "error":
         return "error"
-    if status in {"relayed", "approval_pending", "execution_pending", "executed"}:
+    if status == "relay_retried":
+        return "relayed"
+    if status in {"relayed", "relay_retried", "approval_pending", "execution_pending", "executed"}:
         return status
     if status in {"created", "ready"}:
         return "created"

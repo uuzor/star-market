@@ -14,11 +14,13 @@ import {MockConditionalTokens} from "../test/mocks/MockConditionalTokens.sol";
 ///   AXELAR_GAS_SERVICE optional override
 ///   CTF              optional override (required on Amoy, which has no Polymarket CTF)
 ///   POSITION_MANAGER optional override (V2; zero disables V2 registration)
+///   MIN_GAS          minimum native value for relayResult (default 0.01 ether)
 contract Deploy is Script {
     function run() external returns (PolymarketResultRelay relay) {
         uint256 pk = vm.envUint("PRIVATE_KEY");
         string memory destChain = vm.envString("DEST_CHAIN");
         string memory destAddress = vm.envString("DEST_ADDRESS");
+        uint256 minGas = vm.envOr("MIN_GAS", uint256(0.01 ether));
 
         (address gateway, address gasService, address defaultCtf, address defaultPositionManager) =
             _defaults(block.chainid);
@@ -29,7 +31,9 @@ contract Deploy is Script {
         require(ctf != address(0), "CTF address required on this chain (no Polymarket CTF here)");
 
         vm.startBroadcast(pk);
-        relay = new PolymarketResultRelay(gateway, gasService, ctf, positionManager, destChain, destAddress);
+        relay = new PolymarketResultRelay(
+            gateway, gasService, ctf, positionManager, destChain, destAddress, minGas
+        );
         vm.stopBroadcast();
 
         console2.log("Chain ID      :", block.chainid);
@@ -39,6 +43,7 @@ contract Deploy is Script {
         console2.log("PositionManager:", positionManager);
         console2.log("Dest chain    :", destChain);
         console2.log("Dest address  :", destAddress);
+        console2.log("Min gas       :", minGas);
         console2.log("Relay deployed:", address(relay));
     }
 

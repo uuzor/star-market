@@ -41,6 +41,7 @@ import {
   usdcToStroops,
 } from './lib/clob';
 import { selectCompleteSetOrders } from './lib/orderMatching';
+import { isTradingClosed } from './lib/marketStatus';
 import { fetchUsdcBalance } from './lib/stellar';
 import { ActivityView } from './components/ActivityView';
 import { FundsModal } from './components/AccountModals';
@@ -80,6 +81,16 @@ function loadPersisted(): PersistedState | null {
   } catch {
     return null;
   }
+}
+
+function mergeLiveMarket(next: Market, cached?: Market): Market {
+  if (!cached) return next;
+  return {
+    ...next,
+    commentCount: Math.max(next.commentCount, cached.commentCount, cached.comments.length),
+    comments: cached.comments,
+    holders: next.holders.length ? next.holders : cached.holders,
+  };
 }
 
 export default function App() {
@@ -137,18 +148,29 @@ export default function App() {
   const refreshMarkets = useCallback(async () => {
     setMarketsError(null);
     try {
-      const next = await fetchLiveMarkets();
-      setMarkets(next);
+      let next = await fetchLiveMarkets();
+      if (selectedMarketId) {
+        const detail = await fetchLiveMarket(selectedMarketId).catch(() => null);
+        if (detail) {
+          next = next.map((market) =>
+            market.id === detail.id ? mergeLiveMarket(detail, market) : market,
+          );
+        }
+      }
+      setMarkets((previous) => {
+        const previousById = new Map(previous.map((market) => [market.id, market]));
+        return next.map((market) => mergeLiveMarket(market, previousById.get(market.id)));
+      });
       setActivity(await fetchActivityForMarkets(next, 50, address));
       setSelectedMarketId((current) =>
-        next.some((market) => market.id === current) ? current : current || next[0]?.id || '',
+        next.some((market) => market.id === current) ? current : next[0]?.id || '',
       );
     } catch (cause) {
       setMarketsError(cause instanceof Error ? cause.message : 'Could not load markets');
     } finally {
       setMarketsLoading(false);
     }
-  }, [address]);
+  }, [address, selectedMarketId]);
 
   const refreshUserData = useCallback(async () => {
     if (!address) {
@@ -197,9 +219,11 @@ export default function App() {
   useEffect(() => {
     if (!address) return;
     const refresh = () => void refreshUserData();
+    const timer = window.setInterval(refresh, 20_000);
     window.addEventListener('focus', refresh);
     window.addEventListener('star-market:refresh-balance', refresh);
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('star-market:refresh-balance', refresh);
     };
@@ -209,13 +233,14 @@ export default function App() {
     setSelectedMarketId(marketId);
     setRoute('market');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (markets.some((market) => market.id === marketId)) return;
     setMarketsError(null);
     void fetchLiveMarket(marketId)
       .then((next) => {
         setMarkets((previous) =>
           previous.some((market) => market.id === next.id)
-            ? previous.map((market) => (market.id === next.id ? next : market))
+            ? previous.map((market) =>
+                market.id === next.id ? mergeLiveMarket(next, market) : market,
+              )
             : [next, ...previous],
         );
       })
@@ -255,6 +280,10 @@ export default function App() {
       openWallet();
       return false;
     }
+    if (isTradingClosed(params.market)) {
+      showToast('Trading is closed for this market.');
+      return false;
+    }
     if (params.market.type === 'multi' && params.side === 'No') {
       showToast('Multi-outcome markets use the selected outcome, not Yes/No.');
       return false;
@@ -284,7 +313,7 @@ export default function App() {
       const candidates = await fetchMarketOrders(params.market.id, {
         status: 'open',
         limit: 200,
-      });
+      }).catch(() => [] as ApiOrder[]);
       const opposite = params.action === 'Buy' ? SIDE_SELL : SIDE_BUY;
       const crossing = candidates
         .filter(
@@ -395,6 +424,10 @@ export default function App() {
     side: 'Yes' | 'No';
     amount: number;
   }): Promise<boolean> => {
+    if (isTradingClosed(market)) {
+      showToast('Trading is closed for this market.');
+      return false;
+    }
     try {
       const outcomeIndex =
         market.type === 'binary'
@@ -442,6 +475,10 @@ export default function App() {
     try {
       const market = markets.find((item) => item.id === position.marketId);
       if (!market) throw new Error('Market is no longer indexed');
+      if (isTradingClosed(market)) {
+        showToast('Trading is closed for this market.');
+        return;
+      }
       const outcomeIndex = Number(position.outcomeId);
       const book = await fetchApiBook(market.id);
       const outcomeBook = book.outcomes?.find((item) => item.outcome === outcomeIndex);
@@ -568,7 +605,9 @@ export default function App() {
     if (!selectedMarket) return;
     const next = await fetchLiveMarket(selectedMarket.id);
     setMarkets((previous) =>
-      previous.map((market) => (market.id === next.id ? next : market)),
+      previous.map((market) =>
+        market.id === next.id ? mergeLiveMarket(next, market) : market,
+      ),
     );
     if (address) {
       const [position, orders] = await Promise.all([

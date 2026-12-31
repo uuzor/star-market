@@ -1,5 +1,7 @@
 # Polymarket → Stellar result relay
 
+> **Live on Vercel:** https://star-market-seven.vercel.app · [API health](https://star-market-seven.vercel.app/api/health) · [API docs](https://star-market-seven.vercel.app/api/docs)
+
 Prediction markets live on Polymarket (Polygon). This repo settles them on
 Stellar. Users stake Stellar USDC against a Polymarket `conditionId`, a small
 Polygon contract reads the final result from Polymarket's own CTF contracts, and
@@ -9,8 +11,8 @@ No liquidations, no leverage, no price-speed bots. The main market is an
 escrowed CLOB with no designated market maker; an empty book shows "secondary
 market not started". The original parimutuel path remains as legacy.
 
-> Status: **testnet-stage prototype, not audited.** EVM: 52 tests (43 unit +
-> 9 mainnet-fork) pass. Soroban: 38 CLOB tests. Indexer/keeper: 82 Python tests.
+> Status: **testnet-stage prototype, not audited.** EVM: 53 tests (44 unit +
+> 9 mainnet-fork) pass. Soroban: 51 CLOB tests. Indexer/keeper: 97 Python tests.
 > Frontend build passes.
 > The relay is deployed on Amoy and the Stellar CLOB trusts it. A real result
 > was relayed through Axelar and approved by the Stellar gateway. A second
@@ -21,6 +23,35 @@ market not started". The original parimutuel path remains as legacy.
 > Mercury JWT); the frontend reads live markets and signs CLOB trades with
 > Freighter. Do not take real money yet.
 
+## Live deployment
+
+| Service | Link |
+| - | - |
+| Web app | https://star-market-seven.vercel.app |
+| API markets | https://star-market-seven.vercel.app/api/markets |
+| API health | https://star-market-seven.vercel.app/api/health |
+| API docs | https://star-market-seven.vercel.app/api/docs |
+| Keeper daemon project (no UI) | https://star-market-keeper.vercel.app |
+| Main Vercel project | https://vercel.com/uuzors-projects/star-market |
+| Keeper Vercel project | https://vercel.com/uuzors-projects/star-market-keeper |
+
+Both Vercel projects are connected to `uuzor/star-market` on GitHub. Production
+currently tracks `add-star-market-stack`; switch the production branch to `main`
+after that branch is merged. `star-market` runs the web app, API, and
+`indexer-sync` daemon. `star-market-keeper` runs the keeper daemon with its
+signing keys isolated from the public app. Postgres is Neon `star-market-db`.
+
+> Deployment note: this is a testnet deployment on Vercel Hobby. The two
+> always-on 1 GiB daemons exceed Hobby's monthly runtime allowance; upgrade to
+> Pro for continuous operation.
+
+### VPS / Docker Compose
+
+The VPS runtime is in `docker-compose.yml`; it runs Caddy, the API, the
+indexer-sync worker, the keeper, and PostgreSQL. Setup, TLS, environment files,
+and the Octopus SSH target are documented in [deploy/README.md](deploy/README.md).
+Vercel remains live until the VPS cutover.
+
 ## Layout
 
 ```
@@ -29,16 +60,16 @@ src/                                  Polygon (Foundry)
   ResultPayload.sol                   43-byte wire format (encode)
   interfaces/                         Axelar gateway + gas service + CTF
 test/
-  PolymarketResultRelay.t.sol         43 unit tests (incl. cross-language golden vector)
+  PolymarketResultRelay.t.sol         44 unit tests (incl. cross-language golden vector)
   RelayFork.t.sol                     9 fork tests vs real CTF + PositionManager (binary, multi, void, V2 payout)
   mocks/                              mock CTF / gateway / gas service
 script/Deploy.s.sol                   deploy relay (and a mock CTF for Amoy)
 stellar/contracts/prediction-market/  Stellar (Soroban, Rust) — main market CLOB
   src/lib.rs                          outcome ledger + split/merge + escrowed orders + matching + resolve/redeem
-  src/test.rs                         38 tests (orders, fractional amounts, N-outcome complete sets, close, refund, resolution, Axelar)
+  src/test.rs                         51 tests (orders, fractional amounts, N-outcome complete sets, close, refund, resolution, Axelar)
 indexer/                              event indexer + order-book API
   pm_indexer/                         XDR decoder, projections, FastAPI, CLI
-  tests/                              82 tests (decode, RPC events, projections, API, reconciler, lock, ledger, matcher)
+  tests/                              97 tests (decode, RPC events, projections, API, reconciler, lock, ledger, matcher)
   README.md                           setup, API, webhook, limits
 frontend/                             React + Vite prediction-market client
   src/pages/                          discovery, market detail, creation, settlements
@@ -109,7 +140,7 @@ or the mainnet fork tests, not the Amoy deployment.
 # One-time: vendor the Foundry test library if lib/forge-std is missing
 forge install foundry-rs/forge-std --no-commit 2>/dev/null || true
 
-# Polygon side: 52 tests (43 unit + 9 mainnet fork)
+# Polygon side: 53 tests (44 unit + 9 mainnet fork)
 forge test
 
 # Override the fork RPC if the default public endpoint is unavailable.
@@ -169,6 +200,14 @@ Network: Stellar testnet (`Test SDF Network ; September 2015`).
 The v7 CLOB is collateralized in Circle's official testnet USDC. Users need
 an official USDC trustline before they can receive, split, or trade. The v4 and
 v6 CLOBs and custom test USDC below are kept as historical deployments.
+
+The deployed v7 relay predates the nonzero `minGas` constructor guard
+(`minGas()` returns 0). Before production, call `setMinGas(0.01 ether)` as the
+relay owner or redeploy with `MIN_GAS`; the source now rejects zero.
+
+The v7 CLOB wasm also predates the timelocked resolver/relay setters in this
+tree. Redeploy the contract before relying on the timelock; the v7 wasm hash
+above is historical.
 
 ### CLOB v7: crossing/pro-rata complete sets (2026-12-27)
 
@@ -367,7 +406,8 @@ already-created Stellar market, registered it on the relay, and reported `ready`
 The original Amoy relay still targets the legacy v2 settlement contract. Its
 destination change has a 2-day timelock, so a fresh relay was deployed with
 CLOB v4 as the immutable constructor destination. CLOB v4 then switched its
-trusted relay, which is an immediate owner call.
+trusted relay; the historical transaction used the retired immediate setter.
+New changes use the 2-day timelock.
 
 | Step | Transaction / address |
 | - | - |
@@ -451,5 +491,5 @@ needs a Mercury JWT because it reads Soroban RPC events directly.
 - Creator-hosted pools and creator fee policy.
 - Gamma metadata snapshots (the on-chain hash/URI anchor and indexer table are
   done; title/tags/images enrichment is still client-side).
-- An on-chain timelock for CLOB resolver/relay changes.
+- Owner rotation remains a multisig operational step.
 - Mainnet audit, legal review, and production monitoring.

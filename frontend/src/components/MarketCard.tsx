@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Bookmark, Check, MessageSquare, X } from 'lucide-react';
 import type { Market, MarketOutcome } from '../types';
 import { formatCents, formatCurrency, formatProb, formatVolume } from '../utils/format';
+import { isTradingClosed } from '../lib/marketStatus';
 import { MarketThumb } from './MarketThumb';
 import { ProbabilityGauge } from './ProbabilityGauge';
 
@@ -27,9 +28,10 @@ export function MarketCard({
 }: MarketCardProps) {
   const [quickPick, setQuickPick] = useState<{ outcome: MarketOutcome; side: 'Yes' | 'No' } | null>(null);
   const [amountStr, setAmountStr] = useState('25');
-  const [justBought, setJustBought] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
 
   const amount = Math.max(0, Number.parseFloat(amountStr) || 0);
+  const tradingClosed = isTradingClosed(market);
   const priceCents = quickPick
     ? quickPick.side === 'Yes'
       ? Math.max(1, Math.min(99, Math.round(quickPick.outcome.probability)))
@@ -38,7 +40,7 @@ export function MarketCard({
   const potentialWin = priceCents > 0 ? amount / (priceCents / 100) : 0;
 
   const handleConfirmQuickTrade = async () => {
-    if (!quickPick || amount <= 0) return;
+    if (!quickPick || amount <= 0 || tradingClosed) return;
     const ok = await onQuickTrade({
       market,
       outcome: quickPick.outcome,
@@ -46,9 +48,9 @@ export function MarketCard({
       amount,
     });
     if (ok) {
-      setJustBought(true);
+      setSubmitted(true);
       setTimeout(() => {
-        setJustBought(false);
+        setSubmitted(false);
         setQuickPick(null);
         setAmountStr('25');
       }, 900);
@@ -144,17 +146,17 @@ export function MarketCard({
             <button
               type="button"
               onClick={() => void handleConfirmQuickTrade()}
-              disabled={amount <= 0 || justBought}
+              disabled={amount <= 0 || submitted || tradingClosed}
               className={`w-full h-9 rounded-lg text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
                 quickPick.side === 'Yes'
                   ? 'bg-[#0F9D58] hover:bg-[#0B8043]'
                   : 'bg-[#DC3545] hover:bg-[#BE2837]'
               }`}
             >
-              {justBought ? (
+              {submitted ? (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  Bought
+                  Submitted
                 </>
               ) : (
                 <>
@@ -171,9 +173,10 @@ export function MarketCard({
             <button
               type="button"
               onClick={() => setQuickPick({ outcome: leadOutcome, side: 'Yes' })}
-              className="group/btn h-10 rounded-lg bg-[#E8F5EE] dark:bg-[#0F9D58]/15 hover:bg-[#0F9D58] dark:hover:bg-[#0F9D58] text-[#0B7A43] dark:text-[#34D399] hover:text-white dark:hover:text-white text-[13px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              disabled={tradingClosed}
+              className="group/btn h-10 rounded-lg bg-[#E8F5EE] dark:bg-[#0F9D58]/15 hover:bg-[#0F9D58] dark:hover:bg-[#0F9D58] text-[#0B7A43] dark:text-[#34D399] hover:text-white dark:hover:text-white text-[13px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <span>Buy Yes</span>
+              <span>{tradingClosed ? 'Trading closed' : 'Buy Yes'}</span>
               <span className="font-mono-tabular opacity-80 group-hover/btn:opacity-100">
                 {formatCents(leadOutcome.probability)}
               </span>
@@ -181,9 +184,10 @@ export function MarketCard({
             <button
               type="button"
               onClick={() => setQuickPick({ outcome: leadOutcome, side: 'No' })}
-              className="group/btn h-10 rounded-lg bg-[#FCECEE] dark:bg-[#DC3545]/15 hover:bg-[#DC3545] dark:hover:bg-[#DC3545] text-[#B91C2C] dark:text-[#F87171] hover:text-white dark:hover:text-white text-[13px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              disabled={tradingClosed}
+              className="group/btn h-10 rounded-lg bg-[#FCECEE] dark:bg-[#DC3545]/15 hover:bg-[#DC3545] dark:hover:bg-[#DC3545] text-[#B91C2C] dark:text-[#F87171] hover:text-white dark:hover:text-white text-[13px] font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <span>Buy No</span>
+              <span>{tradingClosed ? 'Trading closed' : 'Buy No'}</span>
               <span className="font-mono-tabular opacity-80 group-hover/btn:opacity-100">
                 {formatCents(100 - leadOutcome.probability)}
               </span>
@@ -210,9 +214,10 @@ export function MarketCard({
                   <button
                     type="button"
                     onClick={() => setQuickPick({ outcome, side: 'Yes' })}
-                    className="h-6 px-2 rounded-md bg-[#E8F5EE] dark:bg-[#0F9D58]/15 hover:bg-[#0F9D58] text-[#0B7A43] dark:text-[#34D399] hover:text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                    disabled={tradingClosed}
+                    className="h-6 px-2 rounded-md bg-[#E8F5EE] dark:bg-[#0F9D58]/15 hover:bg-[#0F9D58] text-[#0B7A43] dark:text-[#34D399] hover:text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Buy
+                    {tradingClosed ? 'Closed' : 'Buy'}
                   </button>
                 </div>
               </div>

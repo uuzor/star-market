@@ -39,6 +39,7 @@ def _add_missing_columns(engine: Engine) -> None:
             "supplies": "JSON",
             "metadata_hash": "VARCHAR(64)",
             "metadata_uri": "TEXT",
+            "paused": "BOOLEAN DEFAULT FALSE",
         },
         "complete_sets": {
             "order_ids": "JSON",
@@ -58,6 +59,8 @@ def _add_missing_columns(engine: Engine) -> None:
             for name, ddl in columns.items():
                 if name not in existing:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        if "markets" in tables:
+            conn.execute(text("UPDATE markets SET paused = FALSE WHERE paused IS NULL"))
 
 
 def session_factory(engine: Engine) -> sessionmaker:

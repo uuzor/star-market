@@ -22,6 +22,7 @@ import type {
 } from '../types';
 import { bookForOutcome, shortAddress } from '../lib/adapters';
 import { fetchApiBook, type ApiBookResponse } from '../lib/api';
+import { isTradingClosed } from '../lib/marketStatus';
 import {
   formatCents,
   formatCurrency,
@@ -85,6 +86,7 @@ export function MarketDetail({
   const [bookSide, setBookSide] = useState<'Yes' | 'No'>('Yes');
   const [apiBook, setApiBook] = useState<ApiBookResponse | null>(null);
   const [bookLoading, setBookLoading] = useState(true);
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1_000));
   const [busy, setBusy] = useState(false);
   const [expandedOutcomeId, setExpandedOutcomeId] = useState<string | null>(
     market.type === 'multi' ? market.outcomes[0]?.id ?? null : null,
@@ -126,22 +128,39 @@ export function MarketDetail({
   const marketActivity = activity.filter((a) => a.marketId === market.id);
 
   useEffect(() => {
+    const timer = window.setInterval(() => setNow(Math.floor(Date.now() / 1_000)), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
-    setBookLoading(true);
-    fetchApiBook(market.id)
-      .then((next) => {
+    let inFlight = false;
+
+    const load = async (showLoading: boolean) => {
+      if (inFlight) return;
+      inFlight = true;
+      if (showLoading) setBookLoading(true);
+      try {
+        const next = await fetchApiBook(market.id);
         if (!cancelled) setApiBook(next);
-      })
-      .catch(() => {
-        if (!cancelled) setApiBook(null);
-      })
-      .finally(() => {
-        if (!cancelled) setBookLoading(false);
-      });
+      } catch {
+        if (!cancelled && showLoading) setApiBook(null);
+      } finally {
+        inFlight = false;
+        if (!cancelled && showLoading) setBookLoading(false);
+      }
+    };
+
+    void load(true);
+    const timer = window.setInterval(() => {
+      if (!isTradingClosed(market)) void load(false);
+    }, 5_000);
+
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
-  }, [market.id]);
+  }, [market.id, market.closeAt, market.paused, market.resolved, market.status]);
 
   const refreshBook = async () => {
     setBookLoading(true);
@@ -151,8 +170,8 @@ export function MarketDetail({
       setApiBook(null);
     } finally {
       setBookLoading(false);
-      await onRefresh();
     }
+    await onRefresh().catch(() => undefined);
   };
 
   const handleShare = () => {
@@ -226,8 +245,11 @@ export function MarketDetail({
   const refundOpen =
     !market.resolved &&
     typeof market.refundAfter === 'number' &&
-    Math.floor(Date.now() / 1_000) >= market.refundAfter;
+    now >= market.refundAfter;
   const canClaim = market.resolved === true || refundOpen;
+  const hasClaimablePosition = positions.some(
+    (position) => position.marketId === market.id && position.shares > 0,
+  );
 
   return (
     <div className="max-w-[1280px] mx-auto px-4 lg:px-6 pt-4 pb-24 lg:pb-16">
@@ -295,18 +317,24 @@ export function MarketDetail({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void (market.resolved && market.winningOutcome !== 255 ? redeem() : refund())}
-            disabled={busy}
-            className="h-9 px-4 rounded-lg bg-[#0F9D58] hover:bg-[#0B7A43] text-white text-xs font-bold disabled:opacity-60 shrink-0"
-          >
-            {busy
-              ? 'Confirm in Freighter…'
-              : market.resolved && market.winningOutcome !== 255
-                ? 'Redeem winnings'
-                : 'Refund position'}
-          </button>
+          {hasClaimablePosition ? (
+            <button
+              type="button"
+              onClick={() => void (market.resolved && market.winningOutcome !== 255 ? redeem() : refund())}
+              disabled={busy}
+              className="h-9 px-4 rounded-lg bg-[#0F9D58] hover:bg-[#0B7A43] text-white text-xs font-bold disabled:opacity-60 shrink-0"
+            >
+              {busy
+                ? 'Confirm in Freighter…'
+                : market.resolved && market.winningOutcome !== 255
+                  ? 'Redeem winnings'
+                  : 'Refund position'}
+            </button>
+          ) : (
+            <span className="text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] shrink-0">
+              No position to claim
+            </span>
+          )}
         </div>
       )}
 

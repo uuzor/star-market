@@ -51,6 +51,7 @@ EVENT_FIELDS: dict[str, list[str]] = {
     "market_resolved": ["market_id", "outcome"],
     "redeemed": ["market_id", "owner", "payout"],
     "refunded": ["market_id", "owner", "payout"],
+    "betting_closed_early": ["market_id", "closed_at", "by"],
     "paused_set": ["paused"],
     "resolver_set": ["resolver"],
     "trusted_relay_set": ["chain", "address"],

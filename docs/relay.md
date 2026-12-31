@@ -61,7 +61,8 @@ timelock (or deploy with the new values).
 
 `source_chain` on Stellar is the Axelar **chain key**, not the display name, and
 it is lowercase: `polygon-sepolia`, `polygon`, `ethereum`. Use that exact string
-in `set_trusted_relay`. Display names like `Polygon-Sepolia` do **not** match and
+in `propose_trusted_relay` / `execute_trusted_relay_change`. Display names like
+`Polygon-Sepolia` do **not** match and
 cause `UntrustedSender` (`Error(Contract, #3)`).
 
 ### Polymarket (Polygon mainnet 137)
@@ -135,6 +136,10 @@ separate relay at `0xAaf09aCEBB9bAa77A3B518D2f331438624D0EBC3`, deployed with v7
 trusts it for `polygon-sepolia`; the trusted-relay update is tx
 `89b819626395f78d7f3bd68a11b56628c90fbfb9060f3c08b7b9fd1f7db5d58d`.
 
+The v7 relay was deployed with `minGas = 0`. Before production, call
+`setMinGas(0.01 ether)` as the relay owner or redeploy with `MIN_GAS`; the
+source constructor now rejects zero.
+
 ### Gas payment and gateway call must be atomic
 
 The first clone attempt paid gas and called the gateway in two separate EOA
@@ -194,8 +199,9 @@ deployed with CLOB v4 as its constructor destination.
 
 The new relay was deployed with `destinationChain=stellar-2026-q1-2` and
 `destinationAddress=CDU2…`; its `relayed`/`markets` state is separate from the
-old relay. CLOB `set_trusted_relay` is an immediate owner call, and the switch
-was verified by reading `trusted_relay("polygon-sepolia")` back as `0x0B08…`.
+old relay. The CLOB trusted-relay setter is now propose -> 2-day timelock ->
+execute; the switch was verified by reading `trusted_relay("polygon-sepolia")`
+back as `0x0B08…`.
 
 Live keeper run:
 
@@ -239,22 +245,24 @@ binary.
   conditions that exist in Conditional Tokens. The Stellar side only accepts
   results for markets it created, keyed by the same conditionId.
 - **Permissionless relay.** `relayResult` can be called by anyone once
-  `payoutDenominator != 0`. It is idempotent per conditionId.
+  `payoutDenominator != 0`. A successful gateway call is recorded, but a
+  failed Axelar delivery can be retried by anyone after `RETRY_DELAY` (1 hour).
+  The Stellar receiver rejects a duplicate once the first result lands.
 - **No off-chain oracle.** The payout is read from CTF. UMA is Polymarket's
   oracle; you inherit its dispute risk, not a new one.
 - **Stellar sender check.** Axelar proves a message came through the gateway, but
   not who sent it. `PredictionMarket` requires `source_chain`/`source_address` to
-  match a configured trusted relay. The current setter is owner-only and
-  immediate; a timelock/two-step setter is still a CLOB backlog item.
+  match a configured trusted relay. The setter is owner-only and has a 2-day
+  timelock; the previous immediate setter is retired.
 
 ## Anti-drain and refunds
 
 The current CLOB is N-outcome (2–32) and enforces:
 
 - `outcome_count` between 2 and 32; split mints one share per outcome.
-- `close_at >= now + 24h`, `close_at <= now + 365d`,
-  `end_time >= now + 72h`, `close_at <= end_time - 24h`, and
-  `refund_after >= end_time + 7d`.
+- `close_at >= now + 24h`, `close_at <= now + 330d`,
+  `end_time >= now + 72h`, `end_time <= now + 330d`, `close_at <= end_time - 24h`, and
+  `refund_after == end_time + 7d`.
 - Trading stops at `close_at`; resolution requires `end_time` to have passed
   and is rejected once `refund_after` opens.
 - A global pause blocks split/place/match/transfer. Merge, cancel, resolve,
@@ -266,7 +274,7 @@ The current CLOB is N-outcome (2–32) and enforces:
 
 Remaining operational gaps:
 
-- A trusted-relay change is immediate, not timelocked.
+- A trusted-relay change is propose -> 2-day timelock -> execute.
 - Complete-set matching currently accepts one order per outcome, but there is
   no separate fee/rebate policy for creators yet.
 - Polymarket V2 PositionManager markets are still binary-only.
@@ -307,6 +315,7 @@ run needs a CTF-compatible contract on Amoy. The repo includes a mock for that.
    CTF=<mock address> \
    POSITION_MANAGER=0 \
    DEST_CHAIN=stellar-2026-q1-2 DEST_ADDRESS=<settlement C...> \
+   MIN_GAS=10000000000000000 \
    forge script script/Deploy.s.sol:Deploy --rpc-url $AMOY_RPC --broadcast
    ```
    On mainnet (`chainid 137`) `POSITION_MANAGER` defaults to
@@ -328,8 +337,9 @@ run needs a CTF-compatible contract on Amoy. The repo includes a mock for that.
    ```bash
    # create_market(market_id, outcome_count, close_at, end_time, refund_after,
    #               metadata_hash, metadata_uri)
-   #   requires end_time >= now + 72h, close_at >= now + 24h,
-   #   close_at + 24h <= end_time and refund_after >= end_time + 7d
+   #   requires end_time >= now + 72h, end_time <= now + 330d,
+   #   close_at >= now + 24h, close_at + 24h <= end_time,
+   #   and refund_after == end_time + 7d
    # registerMarket(conditionId, 0 /*CTF*/, outcomeCount)  — owner only
    # MockConditionalTokens.setCondition(id, 2) then setPayout(id, 1, 0)
    cast send <relay> "relayResult(bytes32)" <id> --value 0.05ether \

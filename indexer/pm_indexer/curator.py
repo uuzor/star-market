@@ -21,6 +21,7 @@ ACTIVE_QUEUE_STATUSES = (
     "created",
     "ready",
     "relayed",
+    "relay_retried",
     "approval_pending",
     "execution_pending",
     "error",
@@ -150,7 +151,7 @@ class CurationService:
         close_buffer: int = 3_600,
         refund_grace: int = 7 * 24 * 60 * 60,
         min_close_delay: int = 24 * 60 * 60,
-        max_close_delay: int = 365 * 24 * 60 * 60,
+        max_close_delay: int = 330 * 24 * 60 * 60,
         timeout: float = 20.0,
         ctf: ConditionRegistry | None = None,
         testnet_mirror: bool = False,
@@ -158,6 +159,8 @@ class CurationService:
         self.gamma_api_url = gamma_api_url.rstrip("/")
         self.client = client
         self.close_buffer = close_buffer
+        if refund_grace != 7 * 24 * 60 * 60:
+            raise ValueError("refund_grace must be exactly 7 days")
         self.refund_grace = refund_grace
         self.min_close_delay = min_close_delay
         self.max_close_delay = max_close_delay
@@ -251,10 +254,14 @@ class CurationService:
             reasons.append("Neg-risk markets are not supported")
         if not market.active or market.closed:
             reasons.append("Polymarket market is not active")
+        if end_time < now + 72 * 60 * 60:
+            reasons.append("Market result time is less than 72 hours away")
         if close_at < now + self.min_close_delay:
             reasons.append("Market closes too soon for the 24-hour Stellar close rule")
         if close_at > now + self.max_close_delay:
-            reasons.append("Market closes more than a year from now")
+            reasons.append("Market closes more than 330 days from now")
+        if end_time > now + self.max_close_delay:
+            reasons.append("Market result time is more than 330 days from now")
         slug = str(row.get("slug") or "").strip()
         return CuratorCandidate(
             condition_id=market.condition_id,
@@ -336,7 +343,7 @@ class CuratorQueue:
                     note=note,
                 )
                 session.add(row)
-            elif row.status not in {"created", "ready", "relayed", "executed"}:
+            elif row.status not in {"created", "ready", "relayed", "relay_retried", "executed"}:
                 row.status = "queued"
                 row.error = None
                 row.note = note or row.note
@@ -385,8 +392,8 @@ class CuratorQueue:
                     row.message_id = result.message_id
                 if getattr(result, "execution_tx", None):
                     row.execution_tx = result.execution_tx
-                if result.status in {"relayed", "approval_pending", "execution_pending"}:
-                    row.status = result.status
+                if result.status in {"relayed", "relay_retried", "approval_pending", "execution_pending"}:
+                    row.status = "relayed" if result.status == "relay_retried" else result.status
                     row.error = result.error
                 elif result.status == "executed":
                     row.status = "executed"

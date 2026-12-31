@@ -33,6 +33,7 @@ _U64 = {
     "end_time",
     "refund_after",
     "resolved_at",
+    "closed_at",
     "buy_order_id",
     "sell_order_id",
     "yes_order_id",
@@ -41,7 +42,7 @@ _U64 = {
 _U32 = {"outcome", "side", "outcome_count"}
 _BOOL = {"paused"}
 _BYTES32 = {"market_id", "metadata_hash"}
-_ADDRESS = {"owner", "from", "to", "resolver"}
+_ADDRESS = {"owner", "from", "to", "resolver", "by"}
 
 _CAMEL = re.compile(r"(?<!^)(?=[A-Z])")
 
@@ -201,6 +202,18 @@ def cancel(event_id: int, order_id: int, owner: str, remaining: int) -> dict:
 
 def resolve(event_id: int, outcome: int = 0) -> dict:
     return event(event_id, "MarketResolved", {"market_id": MARKET_ID, "outcome": outcome})
+
+
+def paused_set(event_id: int, paused: bool) -> dict:
+    return event(event_id, "PausedSet", {"paused": paused})
+
+
+def close_betting_early(event_id: int, closed_at: int, by: str = ALICE) -> dict:
+    return event(
+        event_id,
+        "BettingClosedEarly",
+        {"market_id": MARKET_ID, "closed_at": closed_at, "by": by},
+    )
 
 
 def result_applied(

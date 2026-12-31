@@ -9,7 +9,21 @@ interface SettlementsViewProps {
   onNavigateCreate: () => void;
 }
 
-const STAGES = ['queued', 'created', 'open', 'closed', 'relayed', 'delivered', 'resolved'];
+const STAGES = [
+  'queued',
+  'created',
+  'open',
+  'closed',
+  'paused',
+  'refundable',
+  'relayed',
+  'approval_pending',
+  'execution_pending',
+  'executed',
+  'delivered',
+  'resolved',
+  'error',
+];
 
 export function SettlementsView({
   markets,
@@ -160,7 +174,8 @@ export function SettlementsView({
                         ? '—'
                         : row.winning_outcome === 255
                           ? 'Void / refund'
-                          : `Outcome ${row.winning_outcome + 1}`}
+                          : (market?.outcomes[row.winning_outcome]?.label ??
+                            `Outcome ${row.winning_outcome + 1}`)}
                     </td>
                     <td className="px-3 py-3 text-xs">
                       {row.message_id ? (

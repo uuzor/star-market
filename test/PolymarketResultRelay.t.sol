@@ -39,7 +39,13 @@ contract PolymarketResultRelayTest is Test {
 
         vm.prank(curator);
         relay = new PolymarketResultRelay(
-            address(gateway), address(gasService), address(ctf), address(positionManager), DEST_CHAIN, DEST_ADDR
+            address(gateway),
+            address(gasService),
+            address(ctf),
+            address(positionManager),
+            DEST_CHAIN,
+            DEST_ADDR,
+            RELAY_GAS
         );
     }
 
@@ -84,14 +90,39 @@ contract PolymarketResultRelayTest is Test {
     function test_Constructor_RevertsOnZeroAddress() public {
         vm.expectRevert(PolymarketResultRelay.ZeroAddress.selector);
         new PolymarketResultRelay(
-            address(0), address(gasService), address(ctf), address(positionManager), DEST_CHAIN, DEST_ADDR
+            address(0),
+            address(gasService),
+            address(ctf),
+            address(positionManager),
+            DEST_CHAIN,
+            DEST_ADDR,
+            RELAY_GAS
         );
     }
 
     function test_Constructor_RevertsOnEmptyDestination() public {
         vm.expectRevert(PolymarketResultRelay.EmptyDestination.selector);
         new PolymarketResultRelay(
-            address(gateway), address(gasService), address(ctf), address(positionManager), "", DEST_ADDR
+            address(gateway),
+            address(gasService),
+            address(ctf),
+            address(positionManager),
+            "",
+            DEST_ADDR,
+            RELAY_GAS
+        );
+    }
+
+    function test_Constructor_RevertsOnZeroMinGas() public {
+        vm.expectRevert(PolymarketResultRelay.GasRequired.selector);
+        new PolymarketResultRelay(
+            address(gateway),
+            address(gasService),
+            address(ctf),
+            address(positionManager),
+            DEST_CHAIN,
+            DEST_ADDR,
+            0
         );
     }
 
@@ -113,7 +144,13 @@ contract PolymarketResultRelayTest is Test {
     function test_Register_V2_RevertsWhenNotConfigured() public {
         vm.prank(curator);
         PolymarketResultRelay bare = new PolymarketResultRelay(
-            address(gateway), address(gasService), address(ctf), address(0), DEST_CHAIN, DEST_ADDR
+            address(gateway),
+            address(gasService),
+            address(ctf),
+            address(0),
+            DEST_CHAIN,
+            DEST_ADDR,
+            RELAY_GAS
         );
         vm.prank(curator);
         vm.expectRevert(PolymarketResultRelay.V2NotConfigured.selector);
@@ -247,11 +284,19 @@ contract PolymarketResultRelayTest is Test {
         relay.relayResult{value: RELAY_GAS}(MARKET_2);
     }
 
-    function test_Relay_RevertsOnSecondCall() public {
+    function test_Relay_RevertsOnSecondCallUntilRetryDelay() public {
         _registerResolved(MARKET, 1, 0);
         relay.relayResult{value: RELAY_GAS}(MARKET);
-        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.AlreadyRelayed.selector, MARKET));
+        uint64 retryAt = relay.relayedAt(MARKET) + relay.RETRY_DELAY();
+        vm.expectRevert(
+            abi.encodeWithSelector(PolymarketResultRelay.RetryTooSoon.selector, MARKET, retryAt)
+        );
         relay.relayResult{value: RELAY_GAS}(MARKET);
+
+        // A failed Axelar delivery must be retryable by anyone after the delay.
+        vm.warp(retryAt);
+        relay.relayResult{value: RELAY_GAS}(MARKET);
+        assertEq(relay.relayedAt(MARKET), retryAt);
     }
 
     function test_Relay_RevertsOnZeroGas() public {

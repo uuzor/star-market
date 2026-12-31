@@ -1,0 +1,106 @@
+name: star-market
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ./indexer
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    command: ["python", "-m", "pm_indexer", "serve", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+      START_POLLER: "false"
+      CORS_ORIGINS: ${PUBLIC_ORIGIN:-*}
+    depends_on:
+      db:
+        condition: service_healthy
+    expose:
+      - "8080"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  sync:
+    build:
+      context: ./indexer
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    command: ["python", "-m", "pm_indexer", "sync", "--follow"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+      START_POLLER: "false"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  keeper:
+    build:
+      context: ./indexer
+    restart: unless-stopped
+    env_file:
+      - .env.production
+      - .env.keeper
+    command: ["python", "-m", "pm_indexer", "keeper", "--from-queue", "--follow"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL}
+      KEEPER_STATE_PATH: /state/keeper-state.json
+    volumes:
+      - keeper_state:/state
+    depends_on:
+      db:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_CLOB_CONTRACT_ID: ${CLOB_CONTRACT_ID:?set CLOB_CONTRACT_ID}
+        VITE_USDC_CONTRACT_ID: ${USDC_CONTRACT_ID:-CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA}
+        VITE_SOROBAN_RPC_URL: ${SOROBAN_RPC_URL:-https://soroban-testnet.stellar.org}
+        VITE_GAMMA_API_URL: ${GAMMA_API_URL:-https://gamma-api.polymarket.com}
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  keeper_state:
+  caddy_data:
+  caddy_config:

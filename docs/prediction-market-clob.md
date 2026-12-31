@@ -34,20 +34,20 @@ matching/redeem runs.
 | - | - | - |
 | Open | `now < close_at` and not resolved | split, merge, transfer, place/cancel/match |
 | Closed | `now >= close_at`, not resolved | cancel orders, merge complete sets |
-| Refundable | `now >= refund_after`, not resolved | cancel orders, claim 50% refunds |
+| Refundable | `now >= refund_after`, not resolved | cancel orders, claim equal-share refunds |
 | Resolved | resolver set 0/1/void | cancel orders, redeem |
 
 - `create_market(market_id, outcome_count, close_at, end_time, refund_after,
   metadata_hash, metadata_uri)` is owner-only.
-  - `close_at` must be at least 24 hours and at most 365 days after creation.
-  - `end_time` must be at least 72 hours after creation and at least 24 hours
-    after `close_at`.
-  - `refund_after` must be at least 7 days after `end_time`.
+  - `close_at` must be at least 24 hours and at most 330 days after creation.
+  - `end_time` must be at least 72 hours after creation, at most 330 days
+    after creation, and at least 24 hours after `close_at`.
+  - `refund_after` must be exactly 7 days after `end_time`.
 - `resolve(market_id, outcome)` is resolver-only, after `close_at` and
   `end_time`, and before `refund_after`.
 - `execute(source_chain, message_id, source_address, payload)` is the Axelar
   entry point: the gateway must have approved the message, `(source_chain,
-  source_address)` must match `set_trusted_relay`, and the 43-byte payload must
+  source_address)` must match the executed `trusted_relay` entry, and the 43-byte payload must
   be version 2 with an `outcome_count` matching the market, and arrive before
   `refund_after`. It then applies the outcome.
 - `redeem(owner, market_id)` burns the caller's balances and pays:
@@ -71,6 +71,12 @@ Orders are escrowed limit orders:
 - Anyone can call the match functions; no operator key and no signed-order
   gossip. A market with no active orders is simply an empty book, so the UI can
   show "secondary market not started".
+- Order IDs start above the legacy per-deployment range and increase
+  monotonically. A contract redeploy cannot collide with an old order row in the
+  indexer.
+- Long-dated markets and their balances are extended on state changes. Anyone
+  can also call `touch_market`, `touch_order`, or `touch_balance` to keep an
+  entry alive while waiting for resolution.
 
 Matching cases:
 
@@ -110,7 +116,7 @@ the owner cancels and then redeems.
 - No creator fee, protocol fee, maker rebate, or liquidity rewards.
 - No designated market maker: anyone can place orders; empty books stay empty.
 - Resolver is a configured address for manual fallback. The Axelar executable is
-  wired; the trusted relay setter is owner-only and has no timelock yet.
+  wired; the trusted relay setter is owner-only and has a 2-day timelock.
 - The keeper/curator lives in `indexer/pm_indexer/keeper.py`; it handles Gamma
   metadata, relay registration, CLOB creation, CTF resolution, retries and
   alert webhooks. It is not a UI.
@@ -129,9 +135,10 @@ Constructor: `owner, usdc, resolver, gateway`.
 
 After deploy:
 
-1. `set_trusted_relay(chain, source_address)` with the Axelar chain key (for
+1. `propose_trusted_relay(chain, source_address)` with the Axelar chain key (for
    example `polygon-sepolia`) and the EVM relay address exactly as Axelar
-   delivers it (EIP-55 string).
+   delivers it (EIP-55 string); after the 2-day timelock call
+   `execute_trusted_relay_change(chain)`.
 2. Point the EVM relay's destination at this contract and register markets there.
 3. The keeper calls `relayResult` on Polygon; Axelar calls `execute` here.
 
@@ -147,7 +154,7 @@ Wasm: `target/wasm32v1-none/release/prediction_market.wasm` (~92K).
 
 ## Next
 
-1. Trusted-relay timelock and two-step owner rotation.
+1. Two-step owner rotation (resolver/relay changes are already timelocked).
 2. Gamma metadata snapshot enrichment in the indexer (the hash/URI anchor is
    already stored).
 3. SEP-41 wrapper if outcome tokens must be listed elsewhere; this needs a

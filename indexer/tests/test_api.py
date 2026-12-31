@@ -19,7 +19,9 @@ from tests.helpers import (
     P60,
     SHARE,
     event,
+    close_betting_early,
     market_created,
+    paused_set,
     place,
     resolve,
     result_applied,
@@ -311,3 +313,46 @@ def test_multi_outcome_metadata_and_book(client) -> None:
 
     position = c.get(f"/positions/{MARKET_ID}/{ALICE}").json()
     assert position["outcomes"]["0"] == 10 * SHARE
+
+
+def test_paused_market_is_reported(client) -> None:
+    c, app = client
+    _ingest(app, [market_created(1), paused_set(2, True)])
+    market = c.get(f"/markets/{MARKET_ID}").json()
+    assert market["paused"] is True
+    assert market["status"] == "paused"
+
+    _ingest(app, [paused_set(3, False)])
+    market = c.get(f"/markets/{MARKET_ID}").json()
+    assert market["paused"] is False
+    assert market["status"] == "open"
+
+
+def test_new_market_deployment_resets_old_book(client) -> None:
+    c, app = client
+    _ingest(
+        app,
+        [
+            market_created(1),
+            split(2, ALICE),
+            place(3, 1, ALICE, 0, 0, P60),
+        ],
+    )
+    assert c.get(f"/markets/{MARKET_ID}/orders").json()["orders"]
+
+    # A CLOB redeploy reuses the condition id but starts with empty state.
+    _ingest(app, [market_created(4)])
+    market = c.get(f"/markets/{MARKET_ID}").json()
+    assert market["collateral"] == 0
+    assert market["supplies"] == [0, 0]
+    assert c.get(f"/markets/{MARKET_ID}/orders").json()["orders"] == []
+    assert c.get(f"/positions/{MARKET_ID}/{ALICE}").json()["yes"] == 0
+    assert c.get(f"/markets/{MARKET_ID}/book").json()["status"] == "not_started"
+
+
+def test_early_betting_close_updates_market(client) -> None:
+    c, app = client
+    _ingest(app, [market_created(1), close_betting_early(2, 1_700_000_000)])
+    market = c.get(f"/markets/{MARKET_ID}").json()
+    assert market["close_at"] == 1_700_000_000
+    assert market["status"] == "closed"

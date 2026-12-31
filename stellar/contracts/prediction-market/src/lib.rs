@@ -35,8 +35,10 @@ const PAYLOAD_LEN: u32 = 43;
 /// A market must remain open at least this long after creation. This keeps
 /// same-day and already-decided markets out of the venue.
 const MIN_CLOSE_DELAY: u64 = 24 * 60 * 60;
-/// Reject markets whose close time is more than a year away.
-const MAX_CLOSE_DELAY: u64 = 365 * 24 * 60 * 60;
+/// Keep the maximum market lifetime below the maximum Soroban persistent TTL.
+/// The extra 35 days cover the refund grace and avoid an entry expiring while
+/// a long-dated market is still waiting for resolution.
+const MAX_CLOSE_DELAY: u64 = 330 * 24 * 60 * 60;
 /// Keep the market lead time aligned with the legacy policy: a result cannot
 /// become knowable before the market has had time to attract a real book.
 const MIN_LEAD_TIME: u64 = 72 * 60 * 60;
@@ -46,11 +48,16 @@ const MIN_CLOSE_MARGIN: u64 = 24 * 60 * 60;
 /// keeper time to deliver a result. Once this passes, resolution is no longer
 /// accepted.
 const REFUND_GRACE: u64 = 7 * 24 * 60 * 60;
+/// Owner changes that redirect settlement authority are delayed. The owner
+/// can still pause immediately, but resolver/relay changes cannot be
+/// executed in the same transaction as the proposal.
+const ADMIN_DELAY: u64 = 2 * 24 * 60 * 60;
 
-const INSTANCE_TTL_THRESHOLD: u32 = 30 * 17_280;
-const INSTANCE_TTL_EXTEND_TO: u32 = 60 * 17_280;
-const PERSISTENT_TTL_THRESHOLD: u32 = 30 * 17_280;
-const PERSISTENT_TTL_EXTEND_TO: u32 = 60 * 17_280;
+const DAY_LEDGERS: u32 = 17_280;
+const INSTANCE_TTL_THRESHOLD: u32 = 300 * DAY_LEDGERS;
+const INSTANCE_TTL_EXTEND_TO: u32 = 365 * DAY_LEDGERS;
+const PERSISTENT_TTL_THRESHOLD: u32 = 300 * DAY_LEDGERS;
+const PERSISTENT_TTL_EXTEND_TO: u32 = 365 * DAY_LEDGERS;
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,13 +95,30 @@ pub struct Order {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingResolver {
+    pub resolver: Address,
+    pub eta: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingTrustedRelay {
+    pub address: String,
+    pub eta: u64,
+}
+
+#[contracttype]
 pub enum DataKey {
     Owner,
     Usdc,
     Resolver,
     Gateway,
     TrustedRelay(String),
+    PendingResolver,
+    PendingTrustedRelay(String),
     Paused,
+    OrderIdBase,
     NextOrderId,
     Market(BytesN<32>),
     Order(u64),
@@ -144,6 +168,8 @@ pub enum ContractError {
     InvalidMetadata = 35,
     InvalidOutcomeCount = 36,
     InvalidSchedule = 37,
+    PendingChangeNotFound = 38,
+    AdminChangeNotReady = 39,
 }
 
 #[contractevent]
@@ -253,9 +279,32 @@ pub struct ResolverSet {
 }
 
 #[contractevent]
+pub struct ResolverProposed {
+    pub resolver: Address,
+    pub eta: u64,
+}
+
+#[contractevent]
+pub struct ResolverChangeCancelled {
+    pub resolver: Address,
+}
+
+#[contractevent]
 pub struct TrustedRelaySet {
     pub chain: String,
     pub address: String,
+}
+
+#[contractevent]
+pub struct TrustedRelayProposed {
+    pub chain: String,
+    pub address: String,
+    pub eta: u64,
+}
+
+#[contractevent]
+pub struct TrustedRelayChangeCancelled {
+    pub chain: String,
 }
 
 #[contractevent]
@@ -301,6 +350,7 @@ impl CustomAxelarExecutable for PredictionMarket {
             _ => return Err(ContractError::UntrustedSender),
         }
         let decoded = decode_payload(env, &payload)?;
+        touch_persistent(env, &DataKey::Market(decoded.market_id.clone()));
         let market = read_market(env, &decoded.market_id).ok_or(ContractError::MarketNotFound)?;
         if decoded.outcome_count as u32 != market.outcome_count {
             return Err(ContractError::UnsupportedOutcomeCount);
@@ -336,7 +386,12 @@ impl PredictionMarket {
         store.set(&DataKey::Resolver, &resolver);
         store.set(&DataKey::Gateway, &gateway);
         store.set(&DataKey::Paused, &false);
-        store.set(&DataKey::NextOrderId, &0u64);
+        // A redeployed contract must not reuse the previous deployment's
+        // numeric order IDs. Timestamp microseconds keep new IDs far above
+        // IDs issued by any earlier deployment while staying JS-safe.
+        let order_id_base = env.ledger().timestamp().saturating_mul(1_000_000);
+        store.set(&DataKey::OrderIdBase, &order_id_base);
+        store.set(&DataKey::NextOrderId, &order_id_base);
         touch_instance(env);
     }
 
@@ -387,7 +442,7 @@ impl PredictionMarket {
         let earliest_refund = end_time
             .checked_add(REFUND_GRACE)
             .ok_or(ContractError::Overflow)?;
-        if refund_after < earliest_refund {
+        if refund_after != earliest_refund {
             return Err(ContractError::InvalidClose);
         }
         if read_market(env, &market_id).is_some() {
@@ -433,25 +488,135 @@ impl PredictionMarket {
         Ok(())
     }
 
-    pub fn set_resolver(env: &Env, resolver: Address) -> Result<(), ContractError> {
+    pub fn propose_resolver(env: &Env, resolver: Address) -> Result<(), ContractError> {
         read_owner(env).require_auth();
         touch_instance(env);
-        env.storage().instance().set(&DataKey::Resolver, &resolver);
-        ResolverSet { resolver }.publish(env);
+        let eta = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_DELAY)
+            .ok_or(ContractError::Overflow)?;
+        env.storage().instance().set(
+            &DataKey::PendingResolver,
+            &PendingResolver {
+                resolver: resolver.clone(),
+                eta,
+            },
+        );
+        ResolverProposed { resolver, eta }.publish(env);
         Ok(())
     }
 
-    pub fn set_trusted_relay(
+    pub fn execute_resolver_change(env: &Env) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let pending: PendingResolver = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingResolver)
+            .ok_or(ContractError::PendingChangeNotFound)?;
+        if env.ledger().timestamp() < pending.eta {
+            return Err(ContractError::AdminChangeNotReady);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKey::Resolver, &pending.resolver);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingResolver);
+        ResolverSet {
+            resolver: pending.resolver,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    pub fn cancel_resolver_change(env: &Env) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let pending: PendingResolver = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingResolver)
+            .ok_or(ContractError::PendingChangeNotFound)?;
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingResolver);
+        ResolverChangeCancelled {
+            resolver: pending.resolver,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    pub fn propose_trusted_relay(
         env: &Env,
         chain: String,
         address: String,
     ) -> Result<(), ContractError> {
         read_owner(env).require_auth();
         touch_instance(env);
+        let eta = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_DELAY)
+            .ok_or(ContractError::Overflow)?;
+        env.storage().instance().set(
+            &DataKey::PendingTrustedRelay(chain.clone()),
+            &PendingTrustedRelay {
+                address: address.clone(),
+                eta,
+            },
+        );
+        TrustedRelayProposed {
+            chain,
+            address,
+            eta,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    pub fn execute_trusted_relay_change(
+        env: &Env,
+        chain: String,
+    ) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let key = DataKey::PendingTrustedRelay(chain.clone());
+        let pending: PendingTrustedRelay = env
+            .storage()
+            .instance()
+            .get(&key)
+            .ok_or(ContractError::PendingChangeNotFound)?;
+        if env.ledger().timestamp() < pending.eta {
+            return Err(ContractError::AdminChangeNotReady);
+        }
         env.storage()
             .instance()
-            .set(&DataKey::TrustedRelay(chain.clone()), &address.clone());
-        TrustedRelaySet { chain, address }.publish(env);
+            .set(&DataKey::TrustedRelay(chain.clone()), &pending.address);
+        env.storage().instance().remove(&key);
+        TrustedRelaySet {
+            chain,
+            address: pending.address,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    pub fn cancel_trusted_relay_change(
+        env: &Env,
+        chain: String,
+    ) -> Result<(), ContractError> {
+        read_owner(env).require_auth();
+        touch_instance(env);
+        let key = DataKey::PendingTrustedRelay(chain.clone());
+        let pending: Option<PendingTrustedRelay> = env.storage().instance().get(&key);
+        if pending.is_none() {
+            return Err(ContractError::PendingChangeNotFound);
+        }
+        env.storage().instance().remove(&key);
+        TrustedRelayChangeCancelled { chain }.publish(env);
         Ok(())
     }
 
@@ -701,6 +866,7 @@ impl PredictionMarket {
     pub fn cancel_order(env: &Env, owner: Address, order_id: u64) -> Result<(), ContractError> {
         owner.require_auth();
         touch_instance(env);
+        touch_persistent(env, &DataKey::Order(order_id));
         let mut order = read_order(env, order_id).ok_or(ContractError::OrderNotFound)?;
         if !order.active {
             return Err(ContractError::OrderInactive);
@@ -1072,6 +1238,7 @@ impl PredictionMarket {
     pub fn redeem(env: &Env, owner: Address, market_id: BytesN<32>) -> Result<i128, ContractError> {
         owner.require_auth();
         touch_instance(env);
+        touch_persistent(env, &DataKey::Market(market_id.clone()));
         let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
         if !market.resolved {
             return Err(ContractError::MarketNotResolved);
@@ -1081,6 +1248,7 @@ impl PredictionMarket {
         let mut winning = 0i128;
         let mut i = 0u32;
         while i < market.outcome_count {
+            touch_persistent(env, &balance_key(&market_id, i, &owner));
             let balance = read_balance(env, &market_id, i, &owner);
             total = add(total, balance)?;
             if market.winning_outcome != VOID_OUTCOME && market.winning_outcome == i {
@@ -1132,6 +1300,7 @@ impl PredictionMarket {
     pub fn refund(env: &Env, owner: Address, market_id: BytesN<32>) -> Result<i128, ContractError> {
         owner.require_auth();
         touch_instance(env);
+        touch_persistent(env, &DataKey::Market(market_id.clone()));
         let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
         if market.resolved {
             return Err(ContractError::MarketResolved);
@@ -1143,6 +1312,7 @@ impl PredictionMarket {
         let mut total = 0i128;
         let mut i = 0u32;
         while i < market.outcome_count {
+            touch_persistent(env, &balance_key(&market_id, i, &owner));
             total = add(total, read_balance(env, &market_id, i, &owner))?;
             i += 1;
         }
@@ -1195,7 +1365,7 @@ impl PredictionMarket {
     }
 
     pub fn order_count(env: &Env) -> u64 {
-        read_next_order_id(env)
+        read_next_order_id(env).saturating_sub(read_order_id_base(env))
     }
 
     pub fn owner(env: &Env) -> Address {
@@ -1217,6 +1387,47 @@ impl PredictionMarket {
     pub fn usdc_token(env: &Env) -> Address {
         read_usdc(env)
     }
+
+    /// Permissionless TTL refresh for a market that is waiting for resolution.
+    pub fn touch_market(env: &Env, market_id: BytesN<32>) -> Result<(), ContractError> {
+        touch_instance(env);
+        if !touch_persistent(env, &DataKey::Market(market_id)) {
+            return Err(ContractError::MarketNotFound);
+        }
+        Ok(())
+    }
+
+    /// Permissionless TTL refresh for an open order and its escrow balance.
+    pub fn touch_order(env: &Env, order_id: u64) -> Result<(), ContractError> {
+        touch_instance(env);
+        let order = read_order(env, order_id).ok_or(ContractError::OrderNotFound)?;
+        touch_persistent(env, &DataKey::Market(order.market_id.clone()));
+        touch_persistent(env, &DataKey::Order(order_id));
+        if order.side == SIDE_SELL {
+            touch_persistent(
+                env,
+                &balance_key(
+                    &order.market_id,
+                    order.outcome,
+                    &env.current_contract_address(),
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// Permissionless TTL refresh for a holder balance.
+    pub fn touch_balance(
+        env: &Env,
+        market_id: BytesN<32>,
+        outcome: u32,
+        owner: Address,
+    ) -> Result<(), ContractError> {
+        touch_instance(env);
+        touch_persistent(env, &DataKey::Market(market_id.clone()));
+        touch_persistent(env, &balance_key(&market_id, outcome, &owner));
+        Ok(())
+    }
 }
 
 // -------------------------------------------------------------------------
@@ -1233,6 +1444,15 @@ fn extend_persistent(env: &Env, key: &DataKey) {
     env.storage()
         .persistent()
         .extend_ttl(key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_TTL_EXTEND_TO);
+}
+
+fn touch_persistent(env: &Env, key: &DataKey) -> bool {
+    if env.storage().persistent().has(key) {
+        extend_persistent(env, key);
+        true
+    } else {
+        false
+    }
 }
 
 fn read_owner(env: &Env) -> Address {
@@ -1279,6 +1499,7 @@ fn decode_payload(env: &Env, payload: &Bytes) -> Result<Decoded, ContractError> 
 }
 
 fn apply_resolution(env: &Env, market_id: BytesN<32>, outcome: u32) -> Result<(), ContractError> {
+    touch_persistent(env, &DataKey::Market(market_id.clone()));
     let mut market = read_market(env, &market_id).ok_or(ContractError::MarketNotFound)?;
     if outcome != VOID_OUTCOME && outcome >= market.outcome_count {
         return Err(ContractError::InvalidOutcome);
@@ -1309,11 +1530,18 @@ fn read_paused(env: &Env) -> bool {
         .unwrap_or(false)
 }
 
+fn read_order_id_base(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::OrderIdBase)
+        .unwrap_or(0)
+}
+
 fn read_next_order_id(env: &Env) -> u64 {
     env.storage()
         .instance()
         .get(&DataKey::NextOrderId)
-        .unwrap_or(0)
+        .unwrap_or_else(|| read_order_id_base(env))
 }
 
 fn read_market(env: &Env, market_id: &BytesN<32>) -> Option<Market> {

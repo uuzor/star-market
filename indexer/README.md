@@ -109,6 +109,7 @@ of advancing the same cursor.
 | `AXELAR_GATEWAY_ID` | Stellar Axelar gateway used to confirm `message_approved` |
 | `AXELAR_SOURCE_CHAIN` | Axelar chain key for the EVM source (`polygon` or `polygon-sepolia`) |
 | `RELAY_START_BLOCK` | First block scanned when recovering a relay receipt |
+| `RELAY_LOG_RANGE` | Maximum recent block range scanned when recovering a relay receipt |
 | `KEEPER_EVM_PRIVATE_KEY` | Dedicated Polygon keeper account |
 | `KEEPER_STELLAR_SECRET` | Dedicated Stellar CLOB owner account |
 | `KEEPER_CONDITION_IDS` | Comma-separated Polymarket condition IDs |
@@ -137,8 +138,8 @@ For reference, the contract events are:
 
 `market_created`, `split`, `merged`, `outcome_transferred`, `order_placed`,
 `order_cancelled`, `trade_matched`, `complete_set_minted`,
-`complete_set_merged`, `market_resolved`, `redeemed`, `refunded`, `paused_set`,
-`resolver_set`, `trusted_relay_set`, `result_applied`.
+`complete_set_merged`, `market_resolved`, `redeemed`, `refunded`, `betting_closed_early`,
+`paused_set`, `resolver_set`, `trusted_relay_set`, `result_applied`.
 
 ## Projection rules
 
@@ -250,8 +251,9 @@ Rules:
   metadata, `negRisk` markets, and ambiguous low-byte-zero ids are also rejected.
 - `close_at = endDate - max(KEEPER_CLOSE_BUFFER_SECONDS, 24h)`, so the CLOB's
   24-hour close rule and the on-chain end-time guard both hold.
-- `refund_after = endDate + KEEPER_REFUND_GRACE_SECONDS`; the CLOB requires at
-  least 7 days.
+- `refund_after = endDate + KEEPER_REFUND_GRACE_SECONDS`; the CLOB requires
+  exactly 7 days. The CLOB also requires `end_time` at least 72 hours and at
+  most 330 days after creation, and `close_at + 24h <= end_time`.
 - Creates the Stellar market first, then registers the Polygon relay market.
 - Relays only after the Stellar `end_time`, and never after the refund window
   opens.
@@ -260,8 +262,10 @@ Rules:
   from Polygon logs starting at `RELAY_START_BLOCK`.
 - Polls the Stellar gateway `is_message_approved` view. It reports
   `approval_pending` until the message is approved, then `execution_pending`
-  until `end_time`, then calls `execute` on the CLOB. `is_message_executed`
-  prevents duplicate delivery after a restart.
+  until `end_time`, then calls `execute` on the CLOB. If delivery is still not
+  approved after `RELAY_RETRY_DELAY` (1 hour), it resends `relayResult` and
+  replaces the stored message. `is_message_executed` prevents duplicate
+  delivery after a restart.
 - A result that is not delivered before `refund_after` is reported as skipped;
   refunds remain the fallback.
 - On-chain checks are idempotent even if `keeper-state.json` is lost.
@@ -270,7 +274,8 @@ Rules:
   `STELLAR_SECRET` only for local operation.
 
 The keeper is not the UI and does not place orders. It also does not configure
-the CLOB `set_trusted_relay`; that remains an owner setup step.
+the CLOB `propose_trusted_relay` / `execute_trusted_relay_change`; that remains
+an owner setup step.
 
 ## API
 
@@ -307,18 +312,19 @@ URL or condition id through Gamma, applies the direct-CTF/close-lead/refund
 policy, and verifies `2 <= getOutcomeSlotCount <= 32` on Polygon. `POST
 /curator/requests` queues an eligible condition for
 `pm_indexer keeper --from-queue`; the status endpoint reports `queued`,
-`created`, `ready`, `relayed`, `approval_pending`, `execution_pending`,
-`executed`, or `error`.
+`created`, `ready`, `relayed`, `relay_retried`, `approval_pending`,
+`execution_pending`, `executed`, or `error`.
 
 Book status:
 
 - `not_started` — market is open but there are no active orders
 - `active` — at least one active order
+- `paused` — the contract is globally paused
 - `closed` — `close_at` has passed
 - `refundable` — `refund_after` has passed without a result
 - `resolved` — result has arrived
 
-`/markets` includes `outcome_count`, `supplies`, metadata, total/24h volume,
+`/markets` includes `outcome_count`, `supplies`, `paused`, metadata, total/24h volume,
 `trade_count`, `traders`, `holders`, liquidity/depth, open interest,
 per-outcome stats, `last_price`, `last_outcome`, and a compact YES-price
 `history`. `last_outcome` lets a binary client convert a NO trade back to a YES

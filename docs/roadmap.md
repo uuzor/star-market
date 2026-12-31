@@ -15,7 +15,7 @@ The optional matcher is the only off-chain service built ahead of that list.
 
 1. **Keeper/relayer bot.** Done for relay registration, CLOB creation, CTF
    resolution relay, EVM retries, and alert hooks. Axelar-delivery verification
-   and a manual GMP retry path remain follow-ups.
+   remains a follow-up; contract-level relay retry is done.
 2. **Refund grace vs UMA disputes.** Revisit the grace period: disputed
    resolutions can take longer. Raise it or make it per-market.
 3. **Curator service.** Done in `indexer/pm_indexer/keeper.py`: Gamma metadata,
@@ -37,7 +37,7 @@ The optional matcher is the only off-chain service built ahead of that list.
 3. **Resolution payload v2:** carry `outcome_count`; EVM relay reads every CTF
    payout numerator and rejects ambiguous payouts. **Done.**
 4. **End-time guard:** store Polymarket's `end_time` and enforce
-   `close_at + 24h <= end_time` and `refund_after >= end_time + grace`. **Done.**
+   `close_at + 24h <= end_time` and `refund_after == end_time + 7d`. **Done.**
 5. **Metadata:** on-chain metadata hash/URI, off-chain JSON snapshot, and an
    indexer metadata table so the frontend never depends on a live Gamma call.
    **Anchor and indexer table done; Gamma snapshot enrichment remains.**
