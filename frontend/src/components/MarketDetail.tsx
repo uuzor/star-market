@@ -170,8 +170,8 @@ export function MarketDetail({
       setApiBook(null);
     } finally {
       setBookLoading(false);
-      await onRefresh();
     }
+    await onRefresh().catch(() => undefined);
   };
 
   const handleShare = () => {

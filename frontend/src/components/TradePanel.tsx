@@ -200,7 +200,7 @@ export function TradePanel({
       setSuccessMsg(
         orderType === 'Limit'
           ? `Limit ${action.toLowerCase()} order placed at ${effectivePrice}¢`
-          : `${action === 'Buy' ? 'Bought' : 'Sold'} ${formatShares(computedShares)} ${side} shares`,
+          : `Order submitted · ${formatShares(computedShares)} ${side} shares`,
       );
       setTimeout(() => setSuccessMsg(''), 2400);
     }

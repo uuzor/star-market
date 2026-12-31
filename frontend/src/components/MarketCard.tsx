@@ -28,7 +28,7 @@ export function MarketCard({
 }: MarketCardProps) {
   const [quickPick, setQuickPick] = useState<{ outcome: MarketOutcome; side: 'Yes' | 'No' } | null>(null);
   const [amountStr, setAmountStr] = useState('25');
-  const [justBought, setJustBought] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
 
   const amount = Math.max(0, Number.parseFloat(amountStr) || 0);
   const tradingClosed = isTradingClosed(market);
@@ -48,9 +48,9 @@ export function MarketCard({
       amount,
     });
     if (ok) {
-      setJustBought(true);
+      setSubmitted(true);
       setTimeout(() => {
-        setJustBought(false);
+        setSubmitted(false);
         setQuickPick(null);
         setAmountStr('25');
       }, 900);
@@ -146,17 +146,17 @@ export function MarketCard({
             <button
               type="button"
               onClick={() => void handleConfirmQuickTrade()}
-              disabled={amount <= 0 || justBought || tradingClosed}
+              disabled={amount <= 0 || submitted || tradingClosed}
               className={`w-full h-9 rounded-lg text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
                 quickPick.side === 'Yes'
                   ? 'bg-[#0F9D58] hover:bg-[#0B8043]'
                   : 'bg-[#DC3545] hover:bg-[#BE2837]'
               }`}
             >
-              {justBought ? (
+              {submitted ? (
                 <>
                   <Check className="w-3.5 h-3.5" />
-                  Bought
+                  Submitted
                 </>
               ) : (
                 <>
