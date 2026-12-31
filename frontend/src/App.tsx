@@ -41,6 +41,7 @@ import {
   usdcToStroops,
 } from './lib/clob';
 import { selectCompleteSetOrders } from './lib/orderMatching';
+import { isTradingClosed } from './lib/marketStatus';
 import { fetchUsdcBalance } from './lib/stellar';
 import { ActivityView } from './components/ActivityView';
 import { FundsModal } from './components/AccountModals';
@@ -253,6 +254,10 @@ export default function App() {
   }): Promise<boolean> => {
     if (!address) {
       openWallet();
+      return false;
+    }
+    if (isTradingClosed(params.market)) {
+      showToast('Trading is closed for this market.');
       return false;
     }
     if (params.market.type === 'multi' && params.side === 'No') {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Minus, Plus } from 'lucide-react';
 import type { Market, MarketOutcome, OrderBook, Position } from '../types';
 import { formatCents, formatCurrency, formatShares } from '../utils/format';
+import { isTradingClosed } from '../lib/marketStatus';
 import { MarketThumb } from './MarketThumb';
 import { useStellarWallet } from '../wallet/StellarWallet';
 
@@ -96,6 +97,12 @@ export function TradePanel({
   }, [outcome.id, side, marketPriceCents, limitPriceOverride]);
 
   const effectivePrice = orderType === 'Limit' ? limitPrice : marketPriceCents;
+  const tradingClosed = isTradingClosed(market);
+  const heldShares = ownedPosition
+    ? market.type === 'binary' && ownedPosition.side !== side
+      ? 0
+      : ownedPosition.shares
+    : 0;
   const amountUsd = Math.max(0, Number.parseFloat(amountStr) || 0);
   const limitShares = Math.max(0, Number.parseFloat(limitSharesStr) || 0);
 
@@ -134,6 +141,10 @@ export function TradePanel({
     setErrorMsg('');
     setSuccessMsg('');
     if (busy) return;
+    if (tradingClosed) {
+      setErrorMsg('Trading is closed for this market.');
+      return;
+    }
 
     if (computedShares <= 0 || computedCost <= 0) {
       setErrorMsg('Enter an amount greater than 0.');
@@ -151,9 +162,8 @@ export function TradePanel({
     }
 
     if (action === 'Sell') {
-      const held = ownedPosition && ownedPosition.side === side ? ownedPosition.shares : 0;
-      if (computedShares > held) {
-        setErrorMsg(`You only hold ${formatShares(held)} ${side} shares to sell.`);
+      if (computedShares > heldShares) {
+        setErrorMsg(`You only hold ${formatShares(heldShares)} shares to sell.`);
         return;
       }
     }
@@ -315,7 +325,7 @@ export function TradePanel({
             <span className="text-[11px] font-medium text-[#6B7280] dark:text-[#94A3B8] tabular-nums">
               {action === 'Buy'
                 ? `Balance: ${formatCurrency(cashBalance)}`
-                : `Owned: ${formatShares(ownedPosition && ownedPosition.side === side ? ownedPosition.shares : 0)}`}
+                : `Owned: ${formatShares(heldShares)}`}
             </span>
           </div>
 
@@ -364,12 +374,11 @@ export function TradePanel({
               </>
             ) : (
               [25, 50, 75, 100].map((pct) => {
-                const held = ownedPosition && ownedPosition.side === side ? ownedPosition.shares : 0;
                 return (
                   <button
                     key={pct}
                     type="button"
-                    onClick={() => setAmountStr(String(Math.floor((held * pct) / 100)))}
+                    onClick={() => setAmountStr(String(Math.floor((heldShares * pct) / 100)))}
                     className="h-7 rounded-md border border-[#E5E7EB] dark:border-[#33465D] bg-[#F8F9FA] dark:bg-[#1A2836] hover:bg-[#EBEDF0] dark:hover:bg-[#283B4E] text-[11px] font-semibold tabular-nums text-[#374151] dark:text-[#CBD5E1] cursor-pointer"
                   >
                     {pct}%
@@ -487,7 +496,7 @@ export function TradePanel({
       <button
         type="button"
         onClick={() => void handleSubmit()}
-        disabled={busy}
+        disabled={busy || tradingClosed}
         className={`w-full h-11 rounded-lg text-sm font-bold text-white transition-colors cursor-pointer disabled:opacity-60 ${
           side === 'Yes'
             ? 'bg-[#0F9D58] hover:bg-[#0B8043]'
@@ -496,9 +505,11 @@ export function TradePanel({
       >
         {busy
           ? 'Confirm in Freighter…'
-          : orderType === 'Limit'
-            ? `Place Limit ${action} ${tradeLabel}`
-            : `${action} ${tradeLabel} · ${formatCurrency(computedCost)}`}
+          : tradingClosed
+            ? 'Trading closed'
+            : orderType === 'Limit'
+              ? `Place Limit ${action} ${tradeLabel}`
+              : `${action} ${tradeLabel} · ${formatCurrency(computedCost)}`}
       </button>
 
       <p className="text-[11px] text-center text-[#6B7280] dark:text-[#94A3B8] mt-2.5">

@@ -235,7 +235,7 @@ class Settings:
                 missing.append(name)
         if missing:
             raise RuntimeError(f"missing keeper config: {', '.join(missing)}")
-        if self.keeper_refund_grace < 7 * 24 * 60 * 60:
-            raise RuntimeError("KEEPER_REFUND_GRACE_SECONDS must be at least 7 days")
+        if self.keeper_refund_grace != 7 * 24 * 60 * 60:
+            raise RuntimeError("KEEPER_REFUND_GRACE_SECONDS must be exactly 7 days")
         if self.keeper_min_close_delay < 24 * 60 * 60:
             raise RuntimeError("KEEPER_MIN_CLOSE_DELAY_SECONDS must be at least 24 hours")

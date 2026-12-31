@@ -40,6 +40,7 @@ export interface ApiMarket {
   end_time: number;
   refund_after: number;
   resolved: boolean;
+  paused: boolean;
   winning_outcome: number | null;
   supplies: number[];
   yes_supply: number;

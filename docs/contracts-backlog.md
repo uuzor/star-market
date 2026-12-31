@@ -17,7 +17,7 @@ contract has been removed.
 | Timelocked destination changes | Moving where results go is as sensitive as the Stellar trusted relay | Done (2 days) |
 | Two-step ownership | Prevent handing ownership to a wrong address | Done |
 | Multisig owner | Operational; owner can already be a multisig address | Ops |
-| Re-relay / add gas to a stuck message | Recovery if an underfunded message is not delivered | Partial (gas guard now; `addNativeGas` later) |
+| Re-relay / add gas to a stuck message | Recovery if an underfunded message is not delivered | Done (retry after 1h; `addNativeGas` still later) |
 | Polymarket V2 / PositionManager | 50% of addressable markets, ~47% of top-500 24h volume | Done (read-only; unit + fork) |
 | V2 outcome binding | Avoid trusting curator-supplied position IDs | Done (positionId derived from conditionId) |
 | Multi-outcome payload | Payload v2 carries `outcome_count` and any winner index | Done |
@@ -40,6 +40,8 @@ contract has been removed.
 | Metadata hash/URI | Bind the market to an immutable metadata snapshot | Done |
 | Axelar resolver adapter | Call `execute` from the trusted relay/executor | Done |
 | Refund timeout | Equal collateral share after a 7-day post-end grace; terminal for resolution | Done (2–32) |
+| Long-dated TTL | Markets must not expire while waiting for a result | Done (365-day TTL; permissionless `touch_*`) |
+| Order ID reuse | A redeploy must not collide with prior order IDs | Done (timestamp-microsecond base) |
 | Trusted-relay timelock / two-step owner | Owner-only relay change is a centralization risk | Done (2-day timelock) |
 | Soroban RPC indexer + API | `getEvents` → Postgres projections → book/trades/positions; no vendor JWT | Done |
 | Contract-view reconciler | Repair projection drift against Soroban RPC views | Done |

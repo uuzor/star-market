@@ -191,11 +191,18 @@ contract RelayForkTest is Test {
         assertEq(relay.relayedOutcome(id), 2);
     }
 
-    function test_fork_duplicate_relay_reverts() public {
+    function test_fork_duplicate_relay_reverts_until_retry_delay() public {
         bytes32 id = _condition(_binary(1, 0));
         relay.registerMarket(id, PolymarketResultRelay.PositionSystem.CTF, 2);
         relay.relayResult{value: 0.01 ether}(id);
-        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.AlreadyRelayed.selector, id));
+        uint64 retryAt = relay.relayedAt(id) + relay.RETRY_DELAY();
+        vm.expectRevert(
+            abi.encodeWithSelector(PolymarketResultRelay.RetryTooSoon.selector, id, retryAt)
+        );
         relay.relayResult{value: 0.01 ether}(id);
+
+        vm.warp(retryAt);
+        relay.relayResult{value: 0.01 ether}(id);
+        assertEq(relay.relayedAt(id), retryAt);
     }
 }

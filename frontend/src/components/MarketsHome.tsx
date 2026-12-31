@@ -3,6 +3,7 @@ import { ArrowRight, Bookmark, SlidersHorizontal } from 'lucide-react';
 import { SUB_TOPICS } from '../data/mockMarkets';
 import type { Market, MarketCategory, MarketOutcome, SortOption, Timeframe } from '../types';
 import { formatCents, formatProb, formatVolume } from '../utils/format';
+import { isTradingClosed } from '../lib/marketStatus';
 import { MarketCard } from './MarketCard';
 import { MarketThumb } from './MarketThumb';
 import { ProbabilityChart } from './ProbabilityChart';
@@ -51,6 +52,7 @@ export function MarketsHome({
   const featuredMarket = useMemo(() => {
     return markets.find((m) => m.featured) ?? markets[0];
   }, [markets]);
+  const featuredTradingClosed = featuredMarket ? isTradingClosed(featuredMarket) : false;
 
   const filteredMarkets = useMemo(() => {
     let list = [...markets];
@@ -282,13 +284,16 @@ export function MarketsHome({
                               amount: 25,
                             })
                           }
-                          className={`h-7 px-2.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          disabled={featuredTradingClosed}
+                          className={`h-7 px-2.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
                             out.index === 0
                               ? 'bg-[#E8F5EE] dark:bg-[#0F9D58]/15 hover:bg-[#0F9D58] text-[#0B7A43] dark:text-[#34D399] hover:text-white'
                               : 'bg-[#FCECEE] dark:bg-[#DC3545]/15 hover:bg-[#DC3545] text-[#B91C2C] dark:text-[#F87171] hover:text-white'
                           }`}
                         >
-                          Buy {out.index === 0 ? 'Yes' : 'No'} {formatCents(out.probability)}
+                          {featuredTradingClosed
+                            ? 'Trading closed'
+                            : `Buy ${out.index === 0 ? 'Yes' : 'No'} ${formatCents(out.probability)}`}
                         </button>
                       ) : (
                         <button
@@ -296,9 +301,10 @@ export function MarketsHome({
                           onClick={() =>
                             void onQuickTrade({ market: featuredMarket, outcome: out, side: 'Yes', amount: 25 })
                           }
-                          className="h-7 px-2.5 rounded-md bg-[#E8F5EE] dark:bg-[#0F9D58]/15 hover:bg-[#0F9D58] text-[#0B7A43] dark:text-[#34D399] hover:text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                          disabled={featuredTradingClosed}
+                          className="h-7 px-2.5 rounded-md bg-[#E8F5EE] dark:bg-[#0F9D58]/15 hover:bg-[#0F9D58] text-[#0B7A43] dark:text-[#34D399] hover:text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                         >
-                          Buy {formatCents(out.probability)}
+                          {featuredTradingClosed ? 'Trading closed' : `Buy ${formatCents(out.probability)}`}
                         </button>
                       )}
                     </div>

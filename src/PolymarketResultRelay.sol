@@ -32,6 +32,7 @@ contract PolymarketResultRelay {
     }
 
     uint64 public constant DESTINATION_DELAY = 2 days;
+    uint64 public constant RETRY_DELAY = 1 hours;
     uint256 private constant V2_PAYOUT_UNIT = 1e6;
 
     IAxelarGateway public immutable gateway;
@@ -53,6 +54,7 @@ contract PolymarketResultRelay {
 
     mapping(bytes32 => Market) public markets;
     mapping(bytes32 => bool) public relayed;
+    mapping(bytes32 => uint64) public relayedAt;
     mapping(bytes32 => uint8) public relayedOutcome;
 
     event MarketRegistered(bytes32 indexed marketId, PositionSystem system, uint8 outcomeSlotCount);
@@ -79,7 +81,7 @@ contract PolymarketResultRelay {
     error MarketNotInCTF(bytes32 marketId);
     error MarketAlreadyRegistered(bytes32 marketId);
     error MarketNotRegistered(bytes32 marketId);
-    error AlreadyRelayed(bytes32 marketId);
+    error RetryTooSoon(bytes32 marketId, uint64 retryAt);
     error MarketNotResolved(bytes32 marketId);
     error V2NotConfigured();
     error InvalidV2ConditionId(bytes32 marketId);
@@ -213,7 +215,10 @@ contract PolymarketResultRelay {
     function relayResult(bytes32 marketId) external payable returns (uint8 outcome) {
         if (paused) revert Paused();
         if (!markets[marketId].registered) revert MarketNotRegistered(marketId);
-        if (relayed[marketId]) revert AlreadyRelayed(marketId);
+        if (relayed[marketId]) {
+            uint64 retryAt = relayedAt[marketId] + RETRY_DELAY;
+            if (block.timestamp < retryAt) revert RetryTooSoon(marketId, retryAt);
+        }
         if (msg.value == 0) revert GasRequired();
         if (msg.value < minGas) revert InsufficientGas(minGas, msg.value);
 
@@ -221,8 +226,11 @@ contract PolymarketResultRelay {
         outcome = _resolve(marketId, outcomeCount);
         bytes memory payload = ResultPayload.encode(marketId, outcomeCount, outcome, uint64(block.timestamp));
 
-        // Effects before interactions (also guarded by `relayed`).
+        // Keep a retry window open: Axelar can accept the gateway call but fail
+        // to deliver it. A later caller can resend after RETRY_DELAY; the
+        // Stellar contract rejects the duplicate once the first result lands.
         relayed[marketId] = true;
+        relayedAt[marketId] = uint64(block.timestamp);
         relayedOutcome[marketId] = outcome;
 
         gasService.payNativeGasForContractCall{value: msg.value}(

@@ -97,6 +97,7 @@ export interface Market {
   endTime?: number;
   refundAfter?: number;
   status?: string;
+  paused?: boolean;
   resolved?: boolean;
   winningOutcome?: number | null;
   priceSource?: 'book' | 'last' | 'gamma' | 'none';

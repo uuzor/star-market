@@ -284,11 +284,19 @@ contract PolymarketResultRelayTest is Test {
         relay.relayResult{value: RELAY_GAS}(MARKET_2);
     }
 
-    function test_Relay_RevertsOnSecondCall() public {
+    function test_Relay_RevertsOnSecondCallUntilRetryDelay() public {
         _registerResolved(MARKET, 1, 0);
         relay.relayResult{value: RELAY_GAS}(MARKET);
-        vm.expectRevert(abi.encodeWithSelector(PolymarketResultRelay.AlreadyRelayed.selector, MARKET));
+        uint64 retryAt = relay.relayedAt(MARKET) + relay.RETRY_DELAY();
+        vm.expectRevert(
+            abi.encodeWithSelector(PolymarketResultRelay.RetryTooSoon.selector, MARKET, retryAt)
+        );
         relay.relayResult{value: RELAY_GAS}(MARKET);
+
+        // A failed Axelar delivery must be retryable by anyone after the delay.
+        vm.warp(retryAt);
+        relay.relayResult{value: RELAY_GAS}(MARKET);
+        assertEq(relay.relayedAt(MARKET), retryAt);
     }
 
     function test_Relay_RevertsOnZeroGas() public {

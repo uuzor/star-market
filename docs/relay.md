@@ -245,7 +245,9 @@ binary.
   conditions that exist in Conditional Tokens. The Stellar side only accepts
   results for markets it created, keyed by the same conditionId.
 - **Permissionless relay.** `relayResult` can be called by anyone once
-  `payoutDenominator != 0`. It is idempotent per conditionId.
+  `payoutDenominator != 0`. A successful gateway call is recorded, but a
+  failed Axelar delivery can be retried by anyone after `RETRY_DELAY` (1 hour).
+  The Stellar receiver rejects a duplicate once the first result lands.
 - **No off-chain oracle.** The payout is read from CTF. UMA is Polymarket's
   oracle; you inherit its dispute risk, not a new one.
 - **Stellar sender check.** Axelar proves a message came through the gateway, but
@@ -258,9 +260,9 @@ binary.
 The current CLOB is N-outcome (2–32) and enforces:
 
 - `outcome_count` between 2 and 32; split mints one share per outcome.
-- `close_at >= now + 24h`, `close_at <= now + 365d`,
-  `end_time >= now + 72h`, `close_at <= end_time - 24h`, and
-  `refund_after >= end_time + 7d`.
+- `close_at >= now + 24h`, `close_at <= now + 330d`,
+  `end_time >= now + 72h`, `end_time <= now + 330d`, `close_at <= end_time - 24h`, and
+  `refund_after == end_time + 7d`.
 - Trading stops at `close_at`; resolution requires `end_time` to have passed
   and is rejected once `refund_after` opens.
 - A global pause blocks split/place/match/transfer. Merge, cancel, resolve,
@@ -335,8 +337,9 @@ run needs a CTF-compatible contract on Amoy. The repo includes a mock for that.
    ```bash
    # create_market(market_id, outcome_count, close_at, end_time, refund_after,
    #               metadata_hash, metadata_uri)
-   #   requires end_time >= now + 72h, close_at >= now + 24h,
-   #   close_at + 24h <= end_time and refund_after >= end_time + 7d
+   #   requires end_time >= now + 72h, end_time <= now + 330d,
+   #   close_at >= now + 24h, close_at + 24h <= end_time,
+   #   and refund_after == end_time + 7d
    # registerMarket(conditionId, 0 /*CTF*/, outcomeCount)  — owner only
    # MockConditionalTokens.setCondition(id, 2) then setPayout(id, 1, 0)
    cast send <relay> "relayResult(bytes32)" <id> --value 0.05ether \

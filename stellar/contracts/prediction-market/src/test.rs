@@ -706,6 +706,29 @@ fn test_create_and_order_validation() {
 }
 
 #[test]
+fn test_order_ids_do_not_reuse_legacy_ids() {
+    let h = setup();
+    let id = market_id(&h.env, 14);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    let order_id = h.place(&h.alice, &id, OUTCOME_YES, SIDE_BUY, P60, SHARE);
+    assert!(order_id >= NOW * 1_000_000);
+    assert_eq!(h.client.order_count(), 1);
+}
+
+#[test]
+fn test_permissionless_touch_extends_entries() {
+    let h = setup();
+    let id = market_id(&h.env, 14);
+    h.create(&id);
+    h.fund(&h.alice, FUND);
+    let order_id = h.place(&h.alice, &id, OUTCOME_YES, SIDE_BUY, P60, SHARE);
+    h.client.touch_market(&id);
+    h.client.touch_order(&order_id);
+    h.client.touch_balance(&id, &OUTCOME_YES, &h.alice);
+}
+
+#[test]
 fn test_cancel_wrong_owner_fails() {
     let h = setup();
     let id = market_id(&h.env, 16);
@@ -999,7 +1022,7 @@ fn test_create_enforces_close_and_refund_windows() {
         ContractError::InvalidClose
     );
 
-    let too_far = NOW + 365 * 24 * 60 * 60 + 1;
+    let too_far = NOW + 330 * 24 * 60 * 60 + 1;
     assert_err!(
         h.client.try_create_market(
             &id,
@@ -1021,6 +1044,20 @@ fn test_create_enforces_close_and_refund_windows() {
             &CLOSE,
             &END_TIME,
             &short_grace,
+            &BytesN::from_array(&h.env, &[0u8; 32]),
+            &String::from_str(&h.env, "")
+        ),
+        ContractError::InvalidClose
+    );
+
+    let late_refund = REFUND_AFTER + 1;
+    assert_err!(
+        h.client.try_create_market(
+            &id,
+            &2,
+            &CLOSE,
+            &END_TIME,
+            &late_refund,
             &BytesN::from_array(&h.env, &[0u8; 32]),
             &String::from_str(&h.env, "")
         ),

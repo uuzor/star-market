@@ -277,6 +277,7 @@ export function buildMarket(
     endTime: api.end_time,
     refundAfter: api.refund_after,
     status: api.status,
+    paused: api.paused,
     resolved: api.resolved,
     winningOutcome: api.winning_outcome,
     priceSource: outcomes.find((outcome) => outcome.priceAvailable)?.priceAvailable

@@ -306,6 +306,37 @@ def test_waits_for_axelar_approval_then_executes(tmp_path) -> None:
     assert state is not None and state.executed is True
 
 
+def test_retries_relay_after_delivery_stalls(tmp_path) -> None:
+    relay = FakeRelay()
+    gateway = FakeGateway()
+    alerts = FakeAlerts()
+    keeper = _keeper(
+        tmp_path,
+        relay=relay,
+        stellar=FakeStellar(),
+        ctf=FakeCTF(outcome=0),
+        gateway=gateway,
+        alerts=alerts,
+    )
+    keeper.run_once([CID])
+
+    end = int(VALID_END.timestamp())
+    keeper.clock = lambda: end
+    first = keeper.run_once([CID])[0]
+    assert first.status == "approval_pending"
+    assert relay.relay_calls == [CID]
+
+    keeper.clock = lambda: end + 60 * 60 + 1
+    retried = keeper.run_once([CID])[0]
+    assert retried.status == "relay_retried"
+    assert relay.relay_calls == [CID, CID]
+    assert alerts.events[-1][0] == "market_relay_retried"
+
+    gateway.approved_value = True
+    executed = keeper.run_once([CID])[0]
+    assert executed.status == "executed"
+
+
 def test_marks_executed_when_gateway_already_executed(tmp_path) -> None:
     relay = FakeRelay()
     relay.is_registered = True
@@ -595,6 +626,29 @@ def test_honors_on_chain_state_without_local_state(tmp_path) -> None:
 
     assert result.status == "ready"
     assert stellar.create_calls == []
+    assert relay.registered_calls == []
+    assert relay.relay_calls == []
+
+
+def test_testnet_mirror_stays_refund_only_after_onchain_reconcile(tmp_path) -> None:
+    relay = FakeRelay()
+    relay.supported_conditions = set()
+    stellar = FakeStellar()
+    keeper = _keeper(
+        tmp_path,
+        relay=relay,
+        stellar=stellar,
+        ctf=FakeCTF(outcome=0),
+        testnet_mirror=True,
+    )
+
+    first = keeper.run_once([CID])[0]
+    assert first.status == "created"
+    assert first.testnet_only is True
+
+    second = keeper.run_once([CID])[0]
+    assert second.status == "created"
+    assert second.testnet_only is True
     assert relay.registered_calls == []
     assert relay.relay_calls == []
 
@@ -971,3 +1025,27 @@ def test_skips_condition_absent_from_ctf(tmp_path) -> None:
     assert result.status == "skipped"
     assert "2..32 outcome CTF market" in (result.error or "")
     assert stellar.create_calls == []
+
+
+def test_web3_relay_result_method_is_not_shadowed_by_contract() -> None:
+    from pm_indexer.keeper import Web3Relay, bytes32
+
+    class Functions:
+        def relayResult(self, condition_id):  # noqa: N802
+            return ("relayResult", condition_id)
+
+    class Contract:
+        functions = Functions()
+
+    relay = object.__new__(Web3Relay)
+    relay.relay_contract = Contract()
+    relay.relay_gas_wei = 123
+    sent = []
+
+    def fake_send(function, value=0):
+        sent.append((function, value))
+        return "0xrelay"
+
+    relay._send = fake_send
+    assert relay.relay(CID) == "0xrelay"
+    assert sent == [(("relayResult", bytes32(CID)), 123)]

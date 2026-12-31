@@ -228,6 +228,9 @@ export function MarketDetail({
     typeof market.refundAfter === 'number' &&
     Math.floor(Date.now() / 1_000) >= market.refundAfter;
   const canClaim = market.resolved === true || refundOpen;
+  const hasClaimablePosition = positions.some(
+    (position) => position.marketId === market.id && position.shares > 0,
+  );
 
   return (
     <div className="max-w-[1280px] mx-auto px-4 lg:px-6 pt-4 pb-24 lg:pb-16">
@@ -295,18 +298,24 @@ export function MarketDetail({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void (market.resolved && market.winningOutcome !== 255 ? redeem() : refund())}
-            disabled={busy}
-            className="h-9 px-4 rounded-lg bg-[#0F9D58] hover:bg-[#0B7A43] text-white text-xs font-bold disabled:opacity-60 shrink-0"
-          >
-            {busy
-              ? 'Confirm in Freighter…'
-              : market.resolved && market.winningOutcome !== 255
-                ? 'Redeem winnings'
-                : 'Refund position'}
-          </button>
+          {hasClaimablePosition ? (
+            <button
+              type="button"
+              onClick={() => void (market.resolved && market.winningOutcome !== 255 ? redeem() : refund())}
+              disabled={busy}
+              className="h-9 px-4 rounded-lg bg-[#0F9D58] hover:bg-[#0B7A43] text-white text-xs font-bold disabled:opacity-60 shrink-0"
+            >
+              {busy
+                ? 'Confirm in Freighter…'
+                : market.resolved && market.winningOutcome !== 255
+                  ? 'Redeem winnings'
+                  : 'Refund position'}
+            </button>
+          ) : (
+            <span className="text-xs font-medium text-[#6B7280] dark:text-[#94A3B8] shrink-0">
+              No position to claim
+            </span>
+          )}
         </div>
       )}
 

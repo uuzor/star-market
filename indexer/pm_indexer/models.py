@@ -54,6 +54,7 @@ class Market(Base):
     end_time: Mapped[int] = mapped_column(BigInteger, default=0)
     refund_after: Mapped[int] = mapped_column(BigInteger, default=0)
     resolved: Mapped[bool] = mapped_column(Boolean, default=False)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)
     winning_outcome: Mapped[int | None] = mapped_column(Integer, nullable=True)
     supplies: Mapped[list] = mapped_column(JSON, default=list)
     # Kept as denormalized outcome 0/1 values for older clients.

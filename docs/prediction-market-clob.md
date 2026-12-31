@@ -34,15 +34,15 @@ matching/redeem runs.
 | - | - | - |
 | Open | `now < close_at` and not resolved | split, merge, transfer, place/cancel/match |
 | Closed | `now >= close_at`, not resolved | cancel orders, merge complete sets |
-| Refundable | `now >= refund_after`, not resolved | cancel orders, claim 50% refunds |
+| Refundable | `now >= refund_after`, not resolved | cancel orders, claim equal-share refunds |
 | Resolved | resolver set 0/1/void | cancel orders, redeem |
 
 - `create_market(market_id, outcome_count, close_at, end_time, refund_after,
   metadata_hash, metadata_uri)` is owner-only.
-  - `close_at` must be at least 24 hours and at most 365 days after creation.
-  - `end_time` must be at least 72 hours after creation and at least 24 hours
-    after `close_at`.
-  - `refund_after` must be at least 7 days after `end_time`.
+  - `close_at` must be at least 24 hours and at most 330 days after creation.
+  - `end_time` must be at least 72 hours after creation, at most 330 days
+    after creation, and at least 24 hours after `close_at`.
+  - `refund_after` must be exactly 7 days after `end_time`.
 - `resolve(market_id, outcome)` is resolver-only, after `close_at` and
   `end_time`, and before `refund_after`.
 - `execute(source_chain, message_id, source_address, payload)` is the Axelar
@@ -71,6 +71,12 @@ Orders are escrowed limit orders:
 - Anyone can call the match functions; no operator key and no signed-order
   gossip. A market with no active orders is simply an empty book, so the UI can
   show "secondary market not started".
+- Order IDs start above the legacy per-deployment range and increase
+  monotonically. A contract redeploy cannot collide with an old order row in the
+  indexer.
+- Long-dated markets and their balances are extended on state changes. Anyone
+  can also call `touch_market`, `touch_order`, or `touch_balance` to keep an
+  entry alive while waiting for resolution.
 
 Matching cases:
 

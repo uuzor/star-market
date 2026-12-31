@@ -140,6 +140,7 @@ PAYLOAD_VERSION = 2
 PAYLOAD_LENGTH = 43
 VOID_OUTCOME = 255
 MAX_KEEPER_ATTEMPTS = 20
+RELAY_RETRY_DELAY = 60 * 60
 
 
 def decode_result_payload(payload: bytes, expected_condition_id: str) -> tuple[str, int, int]:
@@ -429,6 +430,7 @@ class KeeperMarket:
     stellar_created: bool = False
     relay_registered: bool = False
     relayed: bool = False
+    relayed_at: int = 0
     relay_tx: str = ""
     relay_message_id: str = ""
     relay_source_chain: str = ""
@@ -538,7 +540,7 @@ class Keeper:
         close_buffer: int = 3600,
         refund_grace: int = 7 * 24 * 60 * 60,
         min_close_delay: int = 24 * 60 * 60,
-        max_close_delay: int = 365 * 24 * 60 * 60,
+        max_close_delay: int = 330 * 24 * 60 * 60,
         dry_run: bool = False,
         testnet_mirror: bool = False,
         clock=now_ts,
@@ -553,7 +555,9 @@ class Keeper:
         self.close_buffer = close_buffer
         # The Stellar contract rejects anything shorter than its seven-day
         # resolution/refund boundary.
-        self.refund_grace = max(refund_grace, 7 * 24 * 60 * 60)
+        if refund_grace != 7 * 24 * 60 * 60:
+            raise ValueError("refund_grace must be exactly 7 days")
+        self.refund_grace = refund_grace
         self.min_close_delay = min_close_delay
         self.max_close_delay = max_close_delay
         self.dry_run = dry_run
@@ -670,6 +674,10 @@ class Keeper:
                 raise KeeperSkip(
                     f"close time too far: {close_at} > {now + self.max_close_delay}"
                 )
+            if end_time > now + self.max_close_delay:
+                raise KeeperSkip(
+                    f"end time too far: {end_time} > {now + self.max_close_delay}"
+                )
             state = KeeperMarket(
                 condition_id=cid,
                 question=market.question,
@@ -777,6 +785,7 @@ class Keeper:
         if not state.relayed:
             if self.relay.relayed(cid):
                 state.relayed = True
+                state.relayed_at = now
             else:
                 outcome = self.ctf.outcome(cid)
                 if outcome is not None:
@@ -812,6 +821,7 @@ class Keeper:
                         )
                     relay_tx = self.relay.relay(cid)
                     state.relayed = True
+                    state.relayed_at = now
                     state.relay_tx = relay_tx
                     self.store.put(state)
                     relayed_now = True
@@ -898,7 +908,6 @@ class Keeper:
         state.resolved = recovered.resolved
         state.winning_outcome = recovered.winning_outcome
         state.stellar_created = True
-        state.testnet_only = False
         return state
 
     @staticmethod
@@ -945,6 +954,10 @@ class Keeper:
         if self.gateway is None:
             raise KeeperSkip("Axelar gateway is not configured")
 
+        if state.relayed_at == 0:
+            state.relayed_at = now
+            self.store.put(state)
+
         message = self._message_for(cid, state)
         if self.gateway.executed(message):
             state.executed = True
@@ -969,6 +982,39 @@ class Keeper:
             )
 
         if not self.gateway.approved(message):
+            if (
+                state.relayed_at
+                and now >= state.relayed_at + RELAY_RETRY_DELAY
+                and (not state.refund_after or now < state.refund_after)
+            ):
+                retry_tx = self.relay.relay(cid)
+                state.relay_tx = retry_tx
+                state.relayed_at = now
+                state.relay_message_id = ""
+                state.relay_source_chain = ""
+                state.relay_source_address = ""
+                state.relay_payload = ""
+                state.relay_outcome = VOID_OUTCOME
+                self.store.put(state)
+                self._remember_message(state, self.relay.message(cid, retry_tx))
+                self.store.put(state)
+                self.alerts.send(
+                    "market_relay_retried",
+                    {
+                        "condition_id": cid,
+                        "stellar_market_id": state.stellar_market_id,
+                        "tx": retry_tx,
+                    },
+                )
+                return KeeperResult(
+                    cid,
+                    "relay_retried",
+                    close_at=state.close_at,
+                    refund_after=state.refund_after,
+                    relay_tx=retry_tx,
+                    message_id=state.relay_message_id,
+                    error="previous Axelar delivery was not approved; resent",
+                )
             self.store.put(state)
             return KeeperResult(
                 cid,
@@ -1081,7 +1127,7 @@ class Web3Relay:
     ) -> None:
         self.w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 30}))
         self.account = Account.from_key(private_key)
-        self.relay = self.w3.eth.contract(
+        self.relay_contract = self.w3.eth.contract(
             address=Web3.to_checksum_address(relay_address), abi=RELAY_ABI
         )
         self.ctf = self.w3.eth.contract(
@@ -1097,11 +1143,11 @@ class Web3Relay:
     @property
     def gateway_address(self) -> str:
         if self._gateway_address is None:
-            self._gateway_address = str(self.relay.functions.gateway().call())
+            self._gateway_address = str(self.relay_contract.functions.gateway().call())
         return self._gateway_address
 
     def registered(self, condition_id: str) -> bool:
-        return bool(self.relay.functions.markets(bytes32(condition_id)).call()[2])
+        return bool(self.relay_contract.functions.markets(bytes32(condition_id)).call()[2])
 
     def outcome_count(self, condition_id: str) -> int:
         return int(self.ctf.functions.getOutcomeSlotCount(bytes32(condition_id)).call())
@@ -1110,17 +1156,17 @@ class Web3Relay:
         return 2 <= self.outcome_count(condition_id) <= 32
 
     def relayed(self, condition_id: str) -> bool:
-        return bool(self.relay.functions.relayed(bytes32(condition_id)).call())
+        return bool(self.relay_contract.functions.relayed(bytes32(condition_id)).call())
 
     def register(self, condition_id: str) -> str:
         slots = self.outcome_count(condition_id)
         return self._send(
-            self.relay.functions.registerMarket(bytes32(condition_id), CTF_SYSTEM, slots)
+            self.relay_contract.functions.registerMarket(bytes32(condition_id), CTF_SYSTEM, slots)
         )
 
     def relay(self, condition_id: str) -> str:
         return self._send(
-            self.relay.functions.relayResult(bytes32(condition_id)),
+            self.relay_contract.functions.relayResult(bytes32(condition_id)),
             value=self.relay_gas_wei,
         )
 
@@ -1132,7 +1178,7 @@ class Web3Relay:
                 {
                     "fromBlock": start,
                     "toBlock": latest,
-                    "address": self.relay.address,
+                    "address": self.relay_contract.address,
                     "topics": [
                         RESULT_RELAYED_TOPIC,
                         "0x" + normalize_condition_id(condition_id)[2:],
@@ -1150,7 +1196,7 @@ class Web3Relay:
             condition_id,
             tx_hash,
             receipt,
-            self.relay.address,
+            self.relay_contract.address,
             self.gateway_address,
             self.source_chain,
         )
