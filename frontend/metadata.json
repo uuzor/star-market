@@ -1,6 +1,6 @@
 {
-  "name": "Polymarket",
-  "description": "The world's largest prediction market interface with live-feeling odds, interactive charts, order books, and mocked trading across desktop and mobile.",
+  "name": "starmarket",
+  "description": "starmarket prediction market interface with live-feeling odds, interactive charts, order books, and on-chain trading across desktop and mobile.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

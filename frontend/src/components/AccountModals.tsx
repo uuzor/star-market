@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { X } from 'lucide-react';
-import { PolymarketLogo } from './Header';
+import { StarMarketLogo } from './Header';
 import { formatCurrency } from '../utils/format';
 
 interface AuthModalProps {
@@ -32,7 +32,7 @@ export function AuthModal({ mode, onClose, onSuccess }: AuthModalProps) {
         </button>
 
         <div className="flex flex-col items-center text-center mb-5">
-          <PolymarketLogo />
+          <StarMarketLogo />
           <h2 className="text-xl font-bold text-[#15181C] dark:text-white mt-3">
             {mode === 'login' ? 'Welcome back' : 'Create demo account'}
           </h2>

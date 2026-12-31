@@ -753,7 +753,7 @@ export default function App() {
 
       <footer className="hidden lg:block border-t border-[#E5E7EB] dark:border-[#2C3E50] bg-white dark:bg-[#1D2B3A]">
         <div className="max-w-[1440px] mx-auto px-6 py-5 flex items-center justify-between text-xs text-[#6B7280] dark:text-[#94A3B8]">
-          <span>Polymarket · Prediction Market Interface</span>
+          <span>starmarket · Prediction Market Interface</span>
           <div className="flex items-center gap-5">
             <button type="button" onClick={() => handleNavigate('markets')} className="hover:text-[#15181C] dark:hover:text-white cursor-pointer">
               Markets

@@ -26,7 +26,7 @@ interface HeaderProps {
   onSearchSubmit: (query: string) => void;
 }
 
-export function PolymarketLogo() {
+export function StarMarketLogo() {
   return (
     <svg
       width="24"
@@ -144,8 +144,8 @@ export function Header({
             }}
             className="flex items-center gap-2 text-[#15181C] dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <PolymarketLogo />
-            <span className="text-[19px] font-bold tracking-tight">Polymarket</span>
+            <StarMarketLogo />
+            <span className="text-[19px] font-bold tracking-tight">starmarket</span>
           </button>
 
           {/* Center: Desktop Search Bar */}
@@ -168,7 +168,7 @@ export function Header({
                   setSearchQuery(e.target.value);
                   setSearchOpen(true);
                 }}
-                placeholder="Search polymarket"
+                placeholder="Search starmarket"
                 className="w-full h-10 pl-10 pr-9 rounded-lg bg-[#F4F5F7] dark:bg-[#152230] text-sm text-[#15181C] dark:text-white placeholder:text-[#6B7280] dark:placeholder:text-[#94A3B8] border border-transparent focus:border-[#1652F0] focus:bg-white dark:focus:bg-[#152230] outline-none transition-colors"
               />
               {searchQuery ? (
