@@ -370,6 +370,18 @@ def _market_stats(session: Session, market_id: str) -> dict:
             }
         )
 
+    # Binary outcomes are complementary. Derive both display prices from the
+    # latest trade so a stale last trade on one leg cannot make Yes + No != 100.
+    if outcomes == 2 and trades:
+        last_trade = trades[-1]
+        yes_price = (
+            last_trade.price
+            if last_trade.outcome == 0
+            else PRICE_SCALE - last_trade.price
+        )
+        outcome_rows[0]["price"] = yes_price
+        outcome_rows[1]["price"] = PRICE_SCALE - yes_price
+
     history = [
         {
             "t": int(trade.created_at.timestamp()) if trade.created_at else 0,

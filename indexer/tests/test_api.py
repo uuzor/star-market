@@ -102,6 +102,9 @@ def test_active_book_and_trade(client) -> None:
     assert summary["volume"] == 2
     assert summary["last_price"] == P50
     assert summary["last_outcome"] == 0
+    assert summary["outcomes"][0]["price"] == P50
+    assert summary["outcomes"][1]["price"] == 10_000_000 - P50
+    assert summary["outcomes"][0]["price"] + summary["outcomes"][1]["price"] == 10_000_000
     assert summary["history"] == [{"t": summary["history"][0]["t"], "yes": 50}]
 
     open_orders = c.get(f"/markets/{MARKET_ID}/orders").json()["orders"]
