@@ -24,6 +24,7 @@ export function OrderBookPanel({
     const bidMax = book.bids.reduce((m, r) => Math.max(m, r.total), 1);
     return Math.max(askMax, bidMax);
   }, [book]);
+  const hasTwoSidedBook = book.asks.length > 0 && book.bids.length > 0;
 
   return (
     <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2C3E50] bg-white dark:bg-[#233242] overflow-hidden">
@@ -97,7 +98,10 @@ export function OrderBookPanel({
           Last: <strong className="font-mono-tabular text-[#15181C] dark:text-white">{book.lastPrice}¢</strong>
         </span>
         <span>
-          Spread: <strong className="font-mono-tabular text-[#15181C] dark:text-white">{book.spread}¢</strong>
+          Spread:{' '}
+          <strong className="font-mono-tabular text-[#15181C] dark:text-white">
+            {hasTwoSidedBook ? `${book.spread}¢` : '—'}
+          </strong>
         </span>
       </div>
 
