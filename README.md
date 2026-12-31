@@ -1,5 +1,7 @@
 # Polymarket → Stellar result relay
 
+> **Live on Vercel:** https://star-market-seven.vercel.app · [API health](https://star-market-seven.vercel.app/api/health) · [API docs](https://star-market-seven.vercel.app/api/docs)
+
 Prediction markets live on Polymarket (Polygon). This repo settles them on
 Stellar. Users stake Stellar USDC against a Polymarket `conditionId`, a small
 Polygon contract reads the final result from Polymarket's own CTF contracts, and
