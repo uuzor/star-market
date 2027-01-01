@@ -163,11 +163,31 @@ function gammaPrice(gamma: GammaMarket | null, index: number): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+function outcomeBookMid(api: ApiMarket, index: number): number | null {
+  const row = api.outcomes?.find((outcome) => outcome.index === index);
+  const bid = row?.best_bid;
+  const ask = row?.best_ask;
+  if (typeof bid !== 'number' || typeof ask !== 'number' || bid <= 0 || ask <= 0) return null;
+  return Math.max(0, Math.min(100, (bid + ask) / 2 / 100_000));
+}
+
 function binaryYesPrice(api: ApiMarket, gamma: GammaMarket | null): {
   probability: number;
   available: boolean;
-  source: 'last' | 'gamma' | 'none';
+  source: 'book' | 'last' | 'gamma' | 'none';
 } {
+  const mid = outcomeBookMid(api, 0);
+  if (mid !== null) {
+    return { probability: mid, available: true, source: 'book' };
+  }
+  const reference = gammaPrice(gamma, 0);
+  if (reference !== null) {
+    return {
+      probability: Math.max(0, Math.min(100, reference * 100)),
+      available: true,
+      source: 'gamma',
+    };
+  }
   const lastPrice = apiPriceToCents(api.last_price ?? null);
   if (lastPrice !== null && api.last_outcome !== null && api.last_outcome !== undefined) {
     const yes = api.last_outcome === 0 ? lastPrice : 100 - lastPrice;
@@ -185,19 +205,17 @@ function binaryYesPrice(api: ApiMarket, gamma: GammaMarket | null): {
       source: 'last',
     };
   }
-  const reference = gammaPrice(gamma, 0);
-  if (reference !== null) {
-    return {
-      probability: Math.max(0, Math.min(100, reference * 100)),
-      available: true,
-      source: 'gamma',
-    };
-  }
   return { probability: 0, available: false, source: 'none' };
 }
 
-function change24hFor(api: ApiMarket, index: number): number {
+function change24hFor(api: ApiMarket, gamma: GammaMarket | null, index: number): number {
   const binary = api.outcome_count === 2;
+  if (binary && outcomeBookMid(api, 0) === null && gammaPrice(gamma, 0) !== null) {
+    const gammaChange = Number(gamma?.oneDayPriceChange);
+    if (Number.isFinite(gammaChange)) {
+      return Math.round(gammaChange * 100 * (index === 1 ? -1 : 1) * 100) / 100;
+    }
+  }
   const rows = binary
     ? (api.history ?? []).map((row) => ({ t: row.t, price: row.yes }))
     : (api.outcome_history ?? [])
@@ -216,7 +234,7 @@ function change24hFor(api: ApiMarket, index: number): number {
 function outcomePrice(api: ApiMarket, gamma: GammaMarket | null, index: number): {
   probability: number;
   available: boolean;
-  source: 'last' | 'gamma' | 'none';
+  source: 'book' | 'last' | 'gamma' | 'none';
 } {
   if (api.outcome_count === 2) {
     const yes = binaryYesPrice(api, gamma);
@@ -229,13 +247,17 @@ function outcomePrice(api: ApiMarket, gamma: GammaMarket | null, index: number):
       source: yes.source,
     };
   }
-  const live = api.outcomes?.find((outcome) => outcome.index === index)?.price ?? null;
-  if (live !== null) {
-    return { probability: Math.max(0, Math.min(100, apiPriceToCents(live) ?? 0)), available: true, source: 'last' };
+  const mid = outcomeBookMid(api, index);
+  if (mid !== null) {
+    return { probability: mid, available: true, source: 'book' };
   }
   const reference = gammaPrice(gamma, index);
   if (reference !== null) {
     return { probability: Math.max(0, Math.min(100, reference * 100)), available: true, source: 'gamma' };
+  }
+  const live = api.outcomes?.find((outcome) => outcome.index === index)?.price ?? null;
+  if (live !== null) {
+    return { probability: Math.max(0, Math.min(100, apiPriceToCents(live) ?? 0)), available: true, source: 'last' };
   }
   return { probability: 0, available: false, source: 'none' };
 }
@@ -259,7 +281,7 @@ function buildOutcomes(api: ApiMarket, gamma: GammaMarket | null): MarketOutcome
       shortLabel: label.length > 22 ? `${label.slice(0, 21)}…` : label,
       probability: price.probability,
       priceAvailable: price.available,
-      change24h: change24hFor(api, index),
+      change24h: change24hFor(api, gamma, index),
       volume: live?.volume ?? 0,
       color: OUTCOME_COLORS[index % OUTCOME_COLORS.length],
     };
@@ -325,6 +347,21 @@ export function buildMarket(
   const mark = markFor(sourceTitle, category);
   const outcomes = buildOutcomes(api, gamma);
   const event = gamma?.events?.[0];
+  const priceSource: Market['priceSource'] = api.outcome_count === 2
+    ? outcomeBookMid(api, 0) !== null
+      ? 'book'
+      : gammaPrice(gamma, 0) !== null
+        ? 'gamma'
+        : api.last_price !== null && api.last_price !== undefined
+          ? 'last'
+          : 'none'
+    : outcomes.some((_, index) => outcomeBookMid(api, index) !== null)
+      ? 'book'
+      : outcomes.some((_, index) => gammaPrice(gamma, index) !== null)
+        ? 'gamma'
+        : outcomes.some((outcome) => outcome.priceAvailable)
+          ? 'last'
+          : 'none';
   return {
     id: api.market_id,
     conditionId: api.metadata?.condition_id ?? `0x${api.market_id}`,
@@ -341,11 +378,7 @@ export function buildMarket(
     paused: api.paused,
     resolved: api.resolved,
     winningOutcome: api.winning_outcome,
-    priceSource: outcomes.find((outcome) => outcome.priceAvailable)?.priceAvailable
-      ? api.outcomes?.some((outcome) => outcome.price !== null)
-        ? 'last'
-        : 'gamma'
-      : 'none',
+    priceSource,
     imageUrl: gamma?.image,
     iconMonogram: mark.monogram,
     iconBg: mark.bg,

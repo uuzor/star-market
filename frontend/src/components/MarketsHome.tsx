@@ -330,6 +330,7 @@ export function MarketsHome({
                 timeframe={featuredTf}
                 onTimeframeChange={setFeaturedTf}
                 height={220}
+                priceSource={featuredMarket.priceSource}
               />
             </div>
           </div>
