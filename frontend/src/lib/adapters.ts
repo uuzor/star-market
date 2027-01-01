@@ -172,7 +172,7 @@ function binaryYesPrice(api: ApiMarket, gamma: GammaMarket | null): {
   if (lastPrice !== null && api.last_outcome !== null && api.last_outcome !== undefined) {
     const yes = api.last_outcome === 0 ? lastPrice : 100 - lastPrice;
     return {
-      probability: Math.max(0, Math.min(100, Math.round(yes))),
+      probability: Math.max(0, Math.min(100, yes)),
       available: true,
       source: 'last',
     };
@@ -180,7 +180,7 @@ function binaryYesPrice(api: ApiMarket, gamma: GammaMarket | null): {
   const live = apiPriceToCents(api.outcomes?.find((outcome) => outcome.index === 0)?.price ?? null);
   if (live !== null) {
     return {
-      probability: Math.max(0, Math.min(100, Math.round(live))),
+      probability: Math.max(0, Math.min(100, live)),
       available: true,
       source: 'last',
     };
@@ -188,7 +188,7 @@ function binaryYesPrice(api: ApiMarket, gamma: GammaMarket | null): {
   const reference = gammaPrice(gamma, 0);
   if (reference !== null) {
     return {
-      probability: Math.max(0, Math.min(100, Math.round(reference * 100))),
+      probability: Math.max(0, Math.min(100, reference * 100)),
       available: true,
       source: 'gamma',
     };
@@ -210,7 +210,7 @@ function change24hFor(api: ApiMarket, index: number): number {
     [...sorted].reverse().find((row) => row.t <= cutoff) ?? sorted[0];
   const current = sorted[sorted.length - 1];
   const delta = current.price - baseline.price;
-  return Math.round((binary && index === 1 ? -delta : delta) * 10) / 10;
+  return Math.round((binary && index === 1 ? -delta : delta) * 100) / 100;
 }
 
 function outcomePrice(api: ApiMarket, gamma: GammaMarket | null, index: number): {
@@ -231,11 +231,11 @@ function outcomePrice(api: ApiMarket, gamma: GammaMarket | null, index: number):
   }
   const live = api.outcomes?.find((outcome) => outcome.index === index)?.price ?? null;
   if (live !== null) {
-    return { probability: Math.max(0, Math.min(100, Math.round(apiPriceToCents(live) ?? 0))), available: true, source: 'last' };
+    return { probability: Math.max(0, Math.min(100, apiPriceToCents(live) ?? 0)), available: true, source: 'last' };
   }
   const reference = gammaPrice(gamma, index);
   if (reference !== null) {
-    return { probability: Math.max(0, Math.min(100, Math.round(reference * 100))), available: true, source: 'gamma' };
+    return { probability: Math.max(0, Math.min(100, reference * 100)), available: true, source: 'gamma' };
   }
   return { probability: 0, available: false, source: 'none' };
 }
@@ -272,7 +272,7 @@ function buildHistory(api: ApiMarket, outcomes: MarketOutcome[]): Record<Timefra
   for (const row of rawOutcomeHistory) {
     if (!row.t) continue;
     const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
-    point.values[String(row.outcome)] = Math.max(0, Math.min(100, Math.round((apiPriceToCents(row.price) ?? 0))));
+    point.values[String(row.outcome)] = Math.max(0, Math.min(100, Math.round((apiPriceToCents(row.price) ?? 0) * 100) / 100));
     points.set(row.t, point);
   }
   if (api.outcome_count === 2 && outcomes[0]) {

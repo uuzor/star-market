@@ -34,6 +34,10 @@ interface TradePanelProps {
   compact?: boolean;
 }
 
+function priceWithTwoDecimals(value: number): number {
+  return Math.max(1, Math.min(99, Math.round(value * 100) / 100));
+}
+
 export function TradePanel({
   market,
   outcome,
@@ -54,13 +58,13 @@ export function TradePanel({
   const [action, setAction] = useState<'Buy' | 'Sell'>('Buy');
   const [amountStr, setAmountStr] = useState('50');
   const [limitPrice, setLimitPrice] = useState(
-    Math.max(1, Math.min(99, Math.round(
+    priceWithTwoDecimals(
       market.type === 'binary'
         ? side === 'Yes'
           ? market.outcomes[0]?.probability ?? 0
           : market.outcomes[1]?.probability ?? 100 - (market.outcomes[0]?.probability ?? 0)
         : outcome.probability,
-    ))),
+    ),
   );
   const [limitSharesStr, setLimitSharesStr] = useState('100');
   const [expiration, setExpiration] = useState<'GTC' | 'End of Day'>('GTC');
@@ -88,11 +92,11 @@ export function TradePanel({
   const bestBid = book.bids[0]?.price ?? null;
   const bestAsk = book.asks[0]?.price ?? null;
   const bestPrice = action === 'Buy' ? bestAsk : bestBid;
-  const marketPriceCents = bestPrice ?? Math.max(1, Math.min(99, Math.round(referencePrice)));
+  const marketPriceCents = bestPrice ?? priceWithTwoDecimals(referencePrice);
 
   useEffect(() => {
     if (limitPriceOverride !== null && limitPriceOverride !== undefined) {
-      setLimitPrice(Math.max(1, Math.min(99, limitPriceOverride)));
+      setLimitPrice(priceWithTwoDecimals(limitPriceOverride));
       setLimitPriceTouched(true);
       setErrorMsg('');
     }
@@ -143,8 +147,8 @@ export function TradePanel({
       ? ((potentialReturn - computedCost) / computedCost) * 100
       : 0;
 
-  const yesPrice = Math.max(1, Math.min(99, Math.round(yesProbability)));
-  const noPrice = Math.max(1, Math.min(99, Math.round(noProbability)));
+  const yesPrice = priceWithTwoDecimals(yesProbability);
+  const noPrice = priceWithTwoDecimals(noProbability);
 
   const addAmount = (delta: number) => {
     setErrorMsg('');

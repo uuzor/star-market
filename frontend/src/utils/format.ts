@@ -41,14 +41,12 @@ export function formatCompactCurrency(value: number, showSign = false): string {
 }
 
 export function formatCents(prob: number): string {
-  const rounded = Math.max(1, Math.min(99, Math.round(prob)));
-  return `${rounded}¢`;
+  const rounded = Math.max(1, Math.min(99, Math.round(prob * 100) / 100));
+  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(2)}¢`;
 }
 
 export function formatProb(prob: number): string {
-  if (prob < 1) return '<1%';
-  if (prob > 99) return '>99%';
-  return `${Math.round(prob)}%`;
+  return `${Math.max(0, Math.min(100, prob)).toFixed(2)}%`;
 }
 
 export function formatShares(shares: number): string {

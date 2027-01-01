@@ -257,6 +257,26 @@ def test_settlements_paginates(client) -> None:
     assert rows[0]["condition_id"] == "0x" + "01" * 32
 
 
+def test_history_preserves_two_decimal_probability(client) -> None:
+    c, app = client
+    _ingest(
+        app,
+        [
+            market_created(1),
+            split(2, ALICE),
+            place(3, 1, ALICE, 0, 0, 4_975_000),
+            split(4, BOB),
+            place(5, 2, BOB, 0, 1, 4_975_000),
+            trade(6, 1, 2, 0, 4 * SHARE, 4_975_000),
+        ],
+    )
+
+    summary = c.get("/markets").json()["markets"][0]
+    assert summary["outcomes"][0]["price"] == 4_975_000
+    assert summary["outcomes"][1]["price"] == 10_000_000 - 4_975_000
+    assert summary["history"][-1]["yes"] == 49.75
+
+
 def test_webhook_hmac(client) -> None:
     c, app = client
     settings = app.state.settings

@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { HistoryPoint, MarketOutcome, Timeframe } from '../types';
+import { formatProb } from '../utils/format';
 
 interface ProbabilityChartProps {
   history: HistoryPoint[];
@@ -148,7 +149,7 @@ export function ProbabilityChart({
                 />
                 <span className="text-[#4B5563] dark:text-[#CBD5E1]">{out.label}</span>
                 <span className="font-semibold tabular-nums text-[#15181C] dark:text-white">
-                  {Math.round(displayVal ?? out.probability)}%
+                  {formatProb(displayVal ?? out.probability)}
                 </span>
               </button>
             );
@@ -323,7 +324,7 @@ export function ProbabilityChart({
                     <span className="truncate max-w-[120px]">{out.shortLabel ?? out.label}</span>
                   </span>
                   <span className="font-semibold tabular-nums text-[#15181C] dark:text-white">
-                    {(hoveredPoint.values[out.id] ?? 0).toFixed(1)}%
+                    {(hoveredPoint.values[out.id] ?? 0).toFixed(2)}%
                   </span>
                 </div>
               ))}

@@ -34,8 +34,8 @@ export function MarketCard({
   const tradingClosed = isTradingClosed(market);
   const priceCents = quickPick
     ? quickPick.side === 'Yes'
-      ? Math.max(1, Math.min(99, Math.round(quickPick.outcome.probability)))
-      : Math.max(1, Math.min(99, Math.round(100 - quickPick.outcome.probability)))
+      ? Math.max(1, Math.min(99, Math.round(quickPick.outcome.probability * 100) / 100))
+      : Math.max(1, Math.min(99, Math.round((100 - quickPick.outcome.probability) * 100) / 100))
     : 50;
   const potentialWin = priceCents > 0 ? amount / (priceCents / 100) : 0;
 

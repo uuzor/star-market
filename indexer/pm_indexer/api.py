@@ -276,12 +276,12 @@ def _levels(orders: list[Order], outcome: int, side: int, depth: int, desc: bool
     return [{"price": price, "amount": amount} for price, amount in rows]
 
 
-def _yes_price(trade: Trade) -> int:
+def _yes_price(trade: Trade) -> float:
     if trade.outcome == 1:
         raw = PRICE_SCALE - trade.price
     else:
         raw = trade.price
-    return max(0, min(100, round(raw / 100_000)))
+    return round(max(0, min(100, raw / 100_000)), 2)
 
 
 def _market_stats(session: Session, market_id: str) -> dict:

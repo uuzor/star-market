@@ -371,14 +371,14 @@ export function MarketDetail({
           {market.type === 'binary' && (
             <div className="flex items-baseline gap-2.5">
               <span className="text-3xl font-bold tabular-nums text-[#1652F0] dark:text-[#60A5FA]">
-                {Math.round(activeOutcome.probability)}% chance
+                {formatProb(activeOutcome.probability)} chance
               </span>
               <span
                 className={`text-sm font-semibold tabular-nums ${
                   isUp ? 'text-[#0F9D58] dark:text-[#34D399]' : 'text-[#DC3545] dark:text-[#F87171]'
                 }`}
               >
-                {isUp ? '▲' : '▼'} {Math.abs(delta).toFixed(1)}% today
+                {isUp ? '▲' : '▼'} {Math.abs(delta).toFixed(2)}% today
               </span>
             </div>
           )}
@@ -467,7 +467,7 @@ export function MarketDetail({
                                   : 'text-[#DC3545] dark:text-[#F87171]'
                               }`}
                             >
-                              {up ? '▲' : '▼'} {Math.abs(out.change24h).toFixed(1)}%
+                              {up ? '▲' : '▼'} {Math.abs(out.change24h).toFixed(2)}%
                             </div>
                           </div>
 
