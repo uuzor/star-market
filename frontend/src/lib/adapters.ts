@@ -17,7 +17,6 @@ import {
   fetchApiBook,
   fetchApiMarket,
   fetchApiMarkets,
-  fetchGammaHistory,
   fetchGammaMarket,
   fetchMarketActivity,
   fetchMarketHolders,
@@ -28,7 +27,6 @@ import {
   type ApiPosition,
   type ApiTrade,
   type GammaMarket,
-  type ReferenceHistorySeries,
 } from './api';
 
 const OUTCOME_COLORS = ['#0F9D58', '#DC3545', '#1652F0', '#D97706', '#7C3AED', '#0891B2'];
@@ -159,12 +157,6 @@ function historyLabel(seconds: number): string {
   });
 }
 
-function gammaPrice(gamma: GammaMarket | null, index: number): number | null {
-  const prices = parseJsonArray(gamma?.outcomePrices).map(Number);
-  const value = prices[index];
-  return Number.isFinite(value) ? value : null;
-}
-
 function outcomeBookMid(api: ApiMarket, index: number): number | null {
   const row = api.outcomes?.find((outcome) => outcome.index === index);
   const bid = row?.best_bid;
@@ -173,22 +165,14 @@ function outcomeBookMid(api: ApiMarket, index: number): number | null {
   return Math.max(0, Math.min(100, (bid + ask) / 2 / 100_000));
 }
 
-function binaryYesPrice(api: ApiMarket, gamma: GammaMarket | null): {
+function binaryYesPrice(api: ApiMarket): {
   probability: number;
   available: boolean;
-  source: 'book' | 'last' | 'gamma' | 'none';
+  source: 'book' | 'last' | 'none';
 } {
   const mid = outcomeBookMid(api, 0);
   if (mid !== null) {
     return { probability: mid, available: true, source: 'book' };
-  }
-  const reference = gammaPrice(gamma, 0);
-  if (reference !== null) {
-    return {
-      probability: Math.max(0, Math.min(100, reference * 100)),
-      available: true,
-      source: 'gamma',
-    };
   }
   const lastPrice = apiPriceToCents(api.last_price ?? null);
   if (lastPrice !== null && api.last_outcome !== null && api.last_outcome !== undefined) {
@@ -210,14 +194,8 @@ function binaryYesPrice(api: ApiMarket, gamma: GammaMarket | null): {
   return { probability: 0, available: false, source: 'none' };
 }
 
-function change24hFor(api: ApiMarket, gamma: GammaMarket | null, index: number): number {
+function change24hFor(api: ApiMarket, index: number): number {
   const binary = api.outcome_count === 2;
-  if (binary && outcomeBookMid(api, 0) === null && gammaPrice(gamma, 0) !== null) {
-    const gammaChange = Number(gamma?.oneDayPriceChange);
-    if (Number.isFinite(gammaChange)) {
-      return Math.round(gammaChange * 100 * (index === 1 ? -1 : 1) * 100) / 100;
-    }
-  }
   const rows = binary
     ? (api.history ?? []).map((row) => ({ t: row.t, price: row.yes }))
     : (api.outcome_history ?? [])
@@ -233,13 +211,13 @@ function change24hFor(api: ApiMarket, gamma: GammaMarket | null, index: number):
   return Math.round((binary && index === 1 ? -delta : delta) * 100) / 100;
 }
 
-function outcomePrice(api: ApiMarket, gamma: GammaMarket | null, index: number): {
+function outcomePrice(api: ApiMarket, index: number): {
   probability: number;
   available: boolean;
-  source: 'book' | 'last' | 'gamma' | 'none';
+  source: 'book' | 'last' | 'none';
 } {
   if (api.outcome_count === 2) {
-    const yes = binaryYesPrice(api, gamma);
+    const yes = binaryYesPrice(api);
     if (!yes.available) {
       return { probability: 0, available: false, source: 'none' };
     }
@@ -253,10 +231,6 @@ function outcomePrice(api: ApiMarket, gamma: GammaMarket | null, index: number):
   if (mid !== null) {
     return { probability: mid, available: true, source: 'book' };
   }
-  const reference = gammaPrice(gamma, index);
-  if (reference !== null) {
-    return { probability: Math.max(0, Math.min(100, reference * 100)), available: true, source: 'gamma' };
-  }
   const live = api.outcomes?.find((outcome) => outcome.index === index)?.price ?? null;
   if (live !== null) {
     return { probability: Math.max(0, Math.min(100, apiPriceToCents(live) ?? 0)), available: true, source: 'last' };
@@ -268,7 +242,7 @@ function buildOutcomes(api: ApiMarket, gamma: GammaMarket | null): MarketOutcome
   const labels = parseJsonArray(gamma?.outcomes);
   const metadataLabels = api.metadata?.outcomes ?? [];
   return Array.from({ length: Math.max(2, api.outcome_count) }, (_, index) => {
-    const price = outcomePrice(api, gamma, index);
+    const price = outcomePrice(api, index);
     const binaryLabel = index === 0 ? 'Yes' : index === 1 ? 'No' : null;
     const label =
       labels[index] ||
@@ -283,7 +257,7 @@ function buildOutcomes(api: ApiMarket, gamma: GammaMarket | null): MarketOutcome
       shortLabel: label.length > 22 ? `${label.slice(0, 21)}…` : label,
       probability: price.probability,
       priceAvailable: price.available,
-      change24h: change24hFor(api, gamma, index),
+      change24h: change24hFor(api, index),
       volume: live?.volume ?? 0,
       color: OUTCOME_COLORS[index % OUTCOME_COLORS.length],
     };
@@ -307,52 +281,24 @@ function inTimeframe(rows: HistoryPoint[], timeframe: Timeframe): HistoryPoint[]
   return filtered.length >= 2 ? filtered : rows.slice(-2);
 }
 
-function buildHistory(
-  api: ApiMarket,
-  outcomes: MarketOutcome[],
-  referenceHistory: ReferenceHistorySeries[] | null,
-): Record<Timeframe, HistoryPoint[]> {
+function buildHistory(api: ApiMarket, outcomes: MarketOutcome[]): Record<Timeframe, HistoryPoint[]> {
   const points = new Map<number, HistoryPoint>();
-  const binary = api.outcome_count === 2;
-  const referenceYes = referenceHistory?.[0]?.points ?? [];
-  const hasReference = referenceHistory?.some((series) => series.points.length > 0) ?? false;
-
-  if (binary && referenceYes.length > 0) {
-    for (const row of referenceYes) {
-      const yes = Math.max(0, Math.min(100, row.price * 100));
-      const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
-      point.values['0'] = yes;
-      point.values['1'] = 100 - yes;
-      points.set(row.t, point);
-    }
-  } else if (!binary && hasReference) {
-    for (const [index, series] of (referenceHistory ?? []).entries()) {
-      for (const row of series.points) {
-        const value = Math.max(0, Math.min(100, row.price * 100));
-        const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
-        point.values[String(index)] = value;
-        points.set(row.t, point);
-      }
-    }
-  } else {
-    const rawOutcomeHistory = api.outcome_history ?? [];
-    for (const row of rawOutcomeHistory) {
+  const rawOutcomeHistory = api.outcome_history ?? [];
+  for (const row of rawOutcomeHistory) {
+    if (!row.t) continue;
+    const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
+    point.values[String(row.outcome)] = Math.max(0, Math.min(100, Math.round((apiPriceToCents(row.price) ?? 0) * 100) / 100));
+    points.set(row.t, point);
+  }
+  if (api.outcome_count === 2 && outcomes[0]) {
+    for (const row of api.history ?? []) {
       if (!row.t) continue;
       const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
-      point.values[String(row.outcome)] = Math.max(0, Math.min(100, Math.round((apiPriceToCents(row.price) ?? 0) * 100) / 100));
+      point.values['0'] = row.yes;
+      point.values['1'] = 100 - row.yes;
       points.set(row.t, point);
     }
-    if (binary && outcomes[0]) {
-      for (const row of api.history ?? []) {
-        if (!row.t) continue;
-        const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
-        point.values['0'] = row.yes;
-        point.values['1'] = 100 - row.yes;
-        points.set(row.t, point);
-      }
-    }
   }
-
   const rows = [...points.values()].sort((a, b) => a.time - b.time);
   return Object.fromEntries(
     TIMEFRAMES.map((timeframe) => [timeframe, inTimeframe(rows, timeframe)]),
@@ -385,7 +331,6 @@ export function buildMarket(
   api: ApiMarket,
   gamma: GammaMarket | null,
   holders: ApiHolder[] = [],
-  referenceHistory: ReferenceHistorySeries[] | null = null,
 ): Market {
   const tags = tagValues(gamma);
   const category = categoryFor(tags, api.metadata?.category ?? gamma?.tags?.[0]?.label);
@@ -397,28 +342,17 @@ export function buildMarket(
   const mark = markFor(sourceTitle, category);
   const outcomes = buildOutcomes(api, gamma);
   const event = gamma?.events?.[0];
-  const numeric = (...values: unknown[]): number | null => {
-    for (const value of values) {
-      const number = Number(value);
-      if (Number.isFinite(number) && number >= 0) return number;
-    }
-    return null;
-  };
   const priceSource: Market['priceSource'] = api.outcome_count === 2
     ? outcomeBookMid(api, 0) !== null
       ? 'book'
-      : gammaPrice(gamma, 0) !== null
-        ? 'gamma'
-        : api.last_price !== null && api.last_price !== undefined
-          ? 'last'
-          : 'none'
+      : api.last_price !== null && api.last_price !== undefined
+        ? 'last'
+        : 'none'
     : outcomes.some((_, index) => outcomeBookMid(api, index) !== null)
       ? 'book'
-      : outcomes.some((_, index) => gammaPrice(gamma, index) !== null)
-        ? 'gamma'
-        : outcomes.some((outcome) => outcome.priceAvailable)
-          ? 'last'
-          : 'none';
+      : outcomes.some((outcome) => outcome.priceAvailable)
+        ? 'last'
+        : 'none';
   return {
     id: api.market_id,
     conditionId: api.metadata?.condition_id ?? `0x${api.market_id}`,
@@ -436,14 +370,14 @@ export function buildMarket(
     resolved: api.resolved,
     winningOutcome: api.winning_outcome,
     priceSource,
-    historySource: referenceHistory?.some((series) => series.points.length > 0) ? 'polymarket' : 'stellar',
+    historySource: 'stellar',
     imageUrl: gamma?.image,
     iconMonogram: mark.monogram,
     iconBg: mark.bg,
     iconAccent: mark.accent,
-    volumeTotal: numeric(gamma?.volumeNum, gamma?.volume, api.volume) ?? 0,
-    volume24h: numeric(gamma?.volume24hr, gamma?.volumeNum, api.volume_24h, event?.volume24hr, api.volume) ?? 0,
-    liquidity: numeric(gamma?.liquidityNum, gamma?.liquidity, api.liquidity) ?? 0,
+    volumeTotal: api.volume ?? 0,
+    volume24h: api.volume_24h ?? 0,
+    liquidity: api.liquidity ?? 0,
     endDate: dateLabel(api.end_time),
     createdAt: gamma?.createdAt ?? '',
     featured: gamma?.featured ?? event?.featured ?? false,
@@ -461,7 +395,7 @@ export function buildMarket(
       gamma?.resolutionSource ||
       api.metadata?.resolution_source ||
       'Polymarket official resolution',
-    history: buildHistory(api, outcomes, referenceHistory),
+    history: buildHistory(api, outcomes),
     rewardDailyPool: undefined,
     rewardMaxSpread: gamma?.rewardsMaxSpread,
     rewardMinShares: gamma?.rewardsMinSize,
@@ -475,8 +409,7 @@ export async function fetchLiveMarkets(limit = 200): Promise<Market[]> {
   const rows = await Promise.all(
     apiMarkets.map(async (api) => {
       const gamma = await fetchGammaMarket(api.market_id).catch(() => null);
-      const referenceHistory = await fetchGammaHistory(gamma).catch(() => null);
-      return buildMarket(api, gamma, [], referenceHistory);
+      return buildMarket(api, gamma);
     }),
   );
   return rows;
@@ -488,8 +421,7 @@ export async function fetchLiveMarket(marketId: string): Promise<Market> {
     fetchGammaMarket(marketId).catch(() => null),
     fetchMarketHolders(marketId).catch(() => []),
   ]);
-  const referenceHistory = await fetchGammaHistory(gamma).catch(() => null);
-  return buildMarket(api, gamma, holders, referenceHistory);
+  return buildMarket(api, gamma, holders);
 }
 
 export function bookForOutcome(api: ApiBookResponse, outcomeIndex: number): OrderBook {

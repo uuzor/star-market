@@ -371,7 +371,7 @@ export function MarketDetail({
           {market.type === 'binary' && (
             <div className="flex items-baseline gap-2.5">
               <span className="text-3xl font-bold tabular-nums text-[#1652F0] dark:text-[#60A5FA]">
-                {formatProb(activeOutcome.probability)} {market.priceSource === 'gamma' ? 'Polymarket chance' : 'chance'}
+                {formatProb(activeOutcome.probability)} chance
               </span>
               <span
                 className={`text-sm font-semibold tabular-nums ${

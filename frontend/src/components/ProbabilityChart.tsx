@@ -12,7 +12,7 @@ interface ProbabilityChartProps {
   selectedOutcomeIds?: string[];
   onToggleOutcome?: (outcomeId: string) => void;
   compact?: boolean;
-  historySource?: 'polymarket' | 'stellar';
+  historySource?: 'stellar';
 }
 
 const TIMEFRAMES: Timeframe[] = ['1H', '6H', '1D', '1W', '1M', 'ALL'];
@@ -358,11 +358,7 @@ export function ProbabilityChart({
         </div>
         {!compact && (
           <span className="text-[11px] font-medium text-[#6B7280] dark:text-[#94A3B8] hidden sm:inline">
-            {historySource === 'polymarket'
-              ? 'Polymarket history (%)'
-              : historySource === 'stellar'
-                ? 'Stellar CLOB history (%)'
-                : 'Implied probability (%)'}
+            {historySource === 'stellar' ? 'Stellar CLOB history (%)' : 'Implied probability (%)'}
           </span>
         )}
       </div>

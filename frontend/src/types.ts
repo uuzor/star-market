@@ -100,8 +100,8 @@ export interface Market {
   paused?: boolean;
   resolved?: boolean;
   winningOutcome?: number | null;
-  priceSource?: 'book' | 'last' | 'gamma' | 'none';
-  historySource?: 'polymarket' | 'stellar';
+  priceSource?: 'book' | 'last' | 'none';
+  historySource?: 'stellar';
   imageUrl?: string;
   iconMonogram?: string;
   iconBg?: string;
