@@ -5,6 +5,9 @@ const BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(
 const GAMMA_BASE =
   (import.meta.env.VITE_GAMMA_API_URL as string | undefined)?.replace(/\/$/, '') ||
   'https://gamma-api.polymarket.com';
+const DATA_API_BASE =
+  (import.meta.env.VITE_DATA_API_URL as string | undefined)?.replace(/\/$/, '') ||
+  'https://data-api.polymarket.com';
 
 export interface ApiMarketOutcome {
   index: number;
@@ -159,6 +162,7 @@ export interface GammaMarket {
   description?: string;
   outcomes?: string;
   outcomePrices?: string;
+  clobTokenIds?: string;
   image?: string;
   icon?: string;
   tags?: GammaTag[];
@@ -200,6 +204,27 @@ export interface GammaMarket {
 
 const liveMetaCache = new Map<string, { at: number; market: GammaMarket | null }>();
 const LIVE_META_TTL = 60_000;
+const liveHistoryCache = new Map<string, { at: number; series: ReferenceHistorySeries[] | null }>();
+
+export interface ReferenceHistoryPoint {
+  t: number;
+  price: number;
+}
+
+export interface ReferenceHistorySeries {
+  tokenId: string;
+  points: ReferenceHistoryPoint[];
+}
+
+function parseStringArray(value?: string): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
 
 function withTimeout(ms: number): AbortSignal {
   if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
@@ -317,6 +342,39 @@ export async function fetchGammaMarket(marketId: string): Promise<GammaMarket | 
     rows.find((item) => item.conditionId?.toLowerCase() === cid.toLowerCase()) ?? null;
   liveMetaCache.set(marketId, { at: Date.now(), market: row });
   return row;
+}
+
+export async function fetchGammaHistory(market: GammaMarket | null): Promise<ReferenceHistorySeries[] | null> {
+  if (!market) return null;
+  const tokens = parseStringArray(market.clobTokenIds).slice(0, 4);
+  if (tokens.length === 0) return null;
+  const cacheKey = market.conditionId ?? tokens[0];
+  const cached = liveHistoryCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < LIVE_META_TTL) return cached.series;
+
+  const series = await Promise.all(
+    tokens.map(async (tokenId) => {
+      const query = new URLSearchParams({
+        tokenId,
+        interval: '1w',
+        bucketSeconds: '300',
+      });
+      const res = await fetch(`${DATA_API_BASE}/v2/prices-history?${query.toString()}`, {
+        signal: withTimeout(5_000),
+      });
+      if (!res.ok) throw new Error(`Polymarket history returned ${res.status}`);
+      const body = (await res.json()) as {
+        data?: { timestamp: number; price: number; resolution_seconds?: number }[];
+      };
+      const points = (body.data ?? [])
+        .filter((row) => Number.isFinite(row.timestamp) && Number.isFinite(row.price))
+        .map((row) => ({ t: row.timestamp, price: row.price }));
+      return { tokenId, points };
+    }),
+  );
+
+  liveHistoryCache.set(cacheKey, { at: Date.now(), series });
+  return series;
 }
 
 export async function fetchAvailableGammaMarkets(limit = 100): Promise<GammaMarket[]> {

@@ -394,7 +394,7 @@ export function MarketDetail({
               height={280}
               selectedOutcomeIds={market.type === 'multi' ? visibleChartIds : undefined}
               onToggleOutcome={handleToggleChartOutcome}
-              priceSource={market.priceSource}
+              historySource={market.historySource}
             />
           </div>
 

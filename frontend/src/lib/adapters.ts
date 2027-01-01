@@ -17,6 +17,7 @@ import {
   fetchApiBook,
   fetchApiMarket,
   fetchApiMarkets,
+  fetchGammaHistory,
   fetchGammaMarket,
   fetchMarketActivity,
   fetchMarketHolders,
@@ -27,6 +28,7 @@ import {
   type ApiPosition,
   type ApiTrade,
   type GammaMarket,
+  type ReferenceHistorySeries,
 } from './api';
 
 const OUTCOME_COLORS = ['#0F9D58', '#DC3545', '#1652F0', '#D97706', '#7C3AED', '#0891B2'];
@@ -288,26 +290,73 @@ function buildOutcomes(api: ApiMarket, gamma: GammaMarket | null): MarketOutcome
   });
 }
 
-function buildHistory(api: ApiMarket, outcomes: MarketOutcome[]): Record<Timeframe, HistoryPoint[]> {
+const TIMEFRAME_SECONDS: Record<Timeframe, number | null> = {
+  '1H': 60 * 60,
+  '6H': 6 * 60 * 60,
+  '1D': 24 * 60 * 60,
+  '1W': 7 * 24 * 60 * 60,
+  '1M': 30 * 24 * 60 * 60,
+  ALL: null,
+};
+
+function inTimeframe(rows: HistoryPoint[], timeframe: Timeframe): HistoryPoint[] {
+  const seconds = TIMEFRAME_SECONDS[timeframe];
+  if (seconds === null || rows.length === 0) return rows;
+  const cutoff = Math.floor(Date.now() / 1_000) - seconds;
+  const filtered = rows.filter((row) => row.time / 1_000 >= cutoff);
+  return filtered.length >= 2 ? filtered : rows.slice(-2);
+}
+
+function buildHistory(
+  api: ApiMarket,
+  outcomes: MarketOutcome[],
+  referenceHistory: ReferenceHistorySeries[] | null,
+): Record<Timeframe, HistoryPoint[]> {
   const points = new Map<number, HistoryPoint>();
-  const rawOutcomeHistory = api.outcome_history ?? [];
-  for (const row of rawOutcomeHistory) {
-    if (!row.t) continue;
-    const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
-    point.values[String(row.outcome)] = Math.max(0, Math.min(100, Math.round((apiPriceToCents(row.price) ?? 0) * 100) / 100));
-    points.set(row.t, point);
-  }
-  if (api.outcome_count === 2 && outcomes[0]) {
-    for (const row of api.history ?? []) {
-      if (!row.t) continue;
+  const binary = api.outcome_count === 2;
+  const referenceYes = referenceHistory?.[0]?.points ?? [];
+  const hasReference = referenceHistory?.some((series) => series.points.length > 0) ?? false;
+
+  if (binary && referenceYes.length > 0) {
+    for (const row of referenceYes) {
+      const yes = Math.max(0, Math.min(100, row.price * 100));
       const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
-      point.values['0'] = row.yes;
-      point.values['1'] = 100 - row.yes;
+      point.values['0'] = yes;
+      point.values['1'] = 100 - yes;
       points.set(row.t, point);
     }
+  } else if (!binary && hasReference) {
+    for (const [index, series] of (referenceHistory ?? []).entries()) {
+      for (const row of series.points) {
+        const value = Math.max(0, Math.min(100, row.price * 100));
+        const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
+        point.values[String(index)] = value;
+        points.set(row.t, point);
+      }
+    }
+  } else {
+    const rawOutcomeHistory = api.outcome_history ?? [];
+    for (const row of rawOutcomeHistory) {
+      if (!row.t) continue;
+      const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
+      point.values[String(row.outcome)] = Math.max(0, Math.min(100, Math.round((apiPriceToCents(row.price) ?? 0) * 100) / 100));
+      points.set(row.t, point);
+    }
+    if (binary && outcomes[0]) {
+      for (const row of api.history ?? []) {
+        if (!row.t) continue;
+        const point = points.get(row.t) ?? { time: row.t * 1_000, label: historyLabel(row.t), values: {} };
+        point.values['0'] = row.yes;
+        point.values['1'] = 100 - row.yes;
+        points.set(row.t, point);
+      }
+    }
   }
+
   const rows = [...points.values()].sort((a, b) => a.time - b.time);
-  return Object.fromEntries(TIMEFRAMES.map((timeframe) => [timeframe, rows])) as Record<Timeframe, HistoryPoint[]>;
+  return Object.fromEntries(
+    TIMEFRAMES.map((timeframe) => [timeframe, inTimeframe(rows, timeframe)]),
+  ) as Record<Timeframe, HistoryPoint[]>;
 }
 
 function buildHolders(holders: ApiHolder[], outcomes: MarketOutcome[]): TopHolder[] {
@@ -336,6 +385,7 @@ export function buildMarket(
   api: ApiMarket,
   gamma: GammaMarket | null,
   holders: ApiHolder[] = [],
+  referenceHistory: ReferenceHistorySeries[] | null = null,
 ): Market {
   const tags = tagValues(gamma);
   const category = categoryFor(tags, api.metadata?.category ?? gamma?.tags?.[0]?.label);
@@ -347,6 +397,13 @@ export function buildMarket(
   const mark = markFor(sourceTitle, category);
   const outcomes = buildOutcomes(api, gamma);
   const event = gamma?.events?.[0];
+  const numeric = (...values: unknown[]): number | null => {
+    for (const value of values) {
+      const number = Number(value);
+      if (Number.isFinite(number) && number >= 0) return number;
+    }
+    return null;
+  };
   const priceSource: Market['priceSource'] = api.outcome_count === 2
     ? outcomeBookMid(api, 0) !== null
       ? 'book'
@@ -379,13 +436,14 @@ export function buildMarket(
     resolved: api.resolved,
     winningOutcome: api.winning_outcome,
     priceSource,
+    historySource: referenceHistory?.some((series) => series.points.length > 0) ? 'polymarket' : 'stellar',
     imageUrl: gamma?.image,
     iconMonogram: mark.monogram,
     iconBg: mark.bg,
     iconAccent: mark.accent,
-    volumeTotal: api.volume ?? 0,
-    volume24h: api.volume_24h ?? event?.volume24hr ?? 0,
-    liquidity: api.liquidity ?? 0,
+    volumeTotal: numeric(gamma?.volumeNum, gamma?.volume, api.volume) ?? 0,
+    volume24h: numeric(gamma?.volume24hr, api.volume_24h, event?.volume24hr) ?? 0,
+    liquidity: numeric(gamma?.liquidityNum, gamma?.liquidity, api.liquidity) ?? 0,
     endDate: dateLabel(api.end_time),
     createdAt: gamma?.createdAt ?? '',
     featured: gamma?.featured ?? event?.featured ?? false,
@@ -403,7 +461,7 @@ export function buildMarket(
       gamma?.resolutionSource ||
       api.metadata?.resolution_source ||
       'Polymarket official resolution',
-    history: buildHistory(api, outcomes),
+    history: buildHistory(api, outcomes, referenceHistory),
     rewardDailyPool: undefined,
     rewardMaxSpread: gamma?.rewardsMaxSpread,
     rewardMinShares: gamma?.rewardsMinSize,
@@ -417,7 +475,8 @@ export async function fetchLiveMarkets(limit = 200): Promise<Market[]> {
   const rows = await Promise.all(
     apiMarkets.map(async (api) => {
       const gamma = await fetchGammaMarket(api.market_id).catch(() => null);
-      return buildMarket(api, gamma);
+      const referenceHistory = await fetchGammaHistory(gamma).catch(() => null);
+      return buildMarket(api, gamma, [], referenceHistory);
     }),
   );
   return rows;
@@ -429,7 +488,8 @@ export async function fetchLiveMarket(marketId: string): Promise<Market> {
     fetchGammaMarket(marketId).catch(() => null),
     fetchMarketHolders(marketId).catch(() => []),
   ]);
-  return buildMarket(api, gamma, holders);
+  const referenceHistory = await fetchGammaHistory(gamma).catch(() => null);
+  return buildMarket(api, gamma, holders, referenceHistory);
 }
 
 export function bookForOutcome(api: ApiBookResponse, outcomeIndex: number): OrderBook {

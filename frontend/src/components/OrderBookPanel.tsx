@@ -9,6 +9,7 @@ interface OrderBookPanelProps {
   onPickPrice: (priceCents: number) => void;
   loading?: boolean;
   showSideToggle?: boolean;
+  sourceLabel?: string;
 }
 
 export function OrderBookPanel({
@@ -18,6 +19,7 @@ export function OrderBookPanel({
   onPickPrice,
   loading = false,
   showSideToggle = true,
+  sourceLabel = 'Stellar CLOB',
 }: OrderBookPanelProps) {
   const maxTotal = useMemo(() => {
     const askMax = book.asks.reduce((m, r) => Math.max(m, r.total), 1);
@@ -30,7 +32,12 @@ export function OrderBookPanel({
     <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2C3E50] bg-white dark:bg-[#233242] overflow-hidden">
       {/* Header tabs */}
       <div className="flex items-center justify-between px-4 h-11 border-b border-[#E5E7EB] dark:border-[#2C3E50]">
-        <span className="text-sm font-semibold text-[#15181C] dark:text-white">Order Book</span>
+        <span className="text-sm font-semibold text-[#15181C] dark:text-white">
+          Order Book
+          <span className="ml-2 rounded bg-[#F0F1F3] dark:bg-[#192634] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#6B7280] dark:text-[#94A3B8]">
+            {sourceLabel}
+          </span>
+        </span>
         <div className="flex items-center gap-4 h-full">
           {showSideToggle && (['Yes', 'No'] as const).map((s) => {
             const active = side === s;

@@ -101,6 +101,7 @@ export interface Market {
   resolved?: boolean;
   winningOutcome?: number | null;
   priceSource?: 'book' | 'last' | 'gamma' | 'none';
+  historySource?: 'polymarket' | 'stellar';
   imageUrl?: string;
   iconMonogram?: string;
   iconBg?: string;
