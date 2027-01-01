@@ -442,7 +442,7 @@ export function buildMarket(
     iconBg: mark.bg,
     iconAccent: mark.accent,
     volumeTotal: numeric(gamma?.volumeNum, gamma?.volume, api.volume) ?? 0,
-    volume24h: numeric(gamma?.volume24hr, api.volume_24h, event?.volume24hr) ?? 0,
+    volume24h: numeric(gamma?.volume24hr, gamma?.volumeNum, api.volume_24h, event?.volume24hr, api.volume) ?? 0,
     liquidity: numeric(gamma?.liquidityNum, gamma?.liquidity, api.liquidity) ?? 0,
     endDate: dateLabel(api.end_time),
     createdAt: gamma?.createdAt ?? '',

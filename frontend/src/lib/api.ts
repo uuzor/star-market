@@ -346,30 +346,42 @@ export async function fetchGammaMarket(marketId: string): Promise<GammaMarket | 
 
 export async function fetchGammaHistory(market: GammaMarket | null): Promise<ReferenceHistorySeries[] | null> {
   if (!market) return null;
-  const tokens = parseStringArray(market.clobTokenIds).slice(0, 4);
+  const tokens = parseStringArray(market.clobTokenIds);
   if (tokens.length === 0) return null;
+  const binary = tokens.length === 2;
+  const targets = (binary ? [tokens[0]] : tokens.slice(0, 4));
   const cacheKey = market.conditionId ?? tokens[0];
   const cached = liveHistoryCache.get(cacheKey);
   if (cached && Date.now() - cached.at < LIVE_META_TTL) return cached.series;
 
+  const read = async (tokenId: string, interval: string, bucketSeconds: number) => {
+    const query = new URLSearchParams({ tokenId, interval, bucketSeconds: String(bucketSeconds) });
+    const res = await fetch(`${DATA_API_BASE}/v2/prices-history?${query.toString()}`, {
+      signal: withTimeout(5_000),
+    });
+    if (!res.ok) throw new Error(`Polymarket history returned ${res.status}`);
+    const body = (await res.json()) as {
+      data?: { timestamp: number; price: number; resolution_seconds?: number }[];
+    };
+    return (body.data ?? [])
+      .filter((row) => Number.isFinite(row.timestamp) && Number.isFinite(row.price))
+      .map((row) => ({ t: row.timestamp, price: row.price }));
+  };
+
   const series = await Promise.all(
-    tokens.map(async (tokenId) => {
-      const query = new URLSearchParams({
+    targets.map(async (tokenId) => {
+      const recent = await read(tokenId, '1w', 300);
+      if (!binary) return { tokenId, points: recent };
+      const history = await read(tokenId, 'max', 3_600);
+      const points = new Map<number, number>();
+      for (const row of history) points.set(row.t, row.price);
+      for (const row of recent) points.set(row.t, row.price);
+      return {
         tokenId,
-        interval: '1w',
-        bucketSeconds: '300',
-      });
-      const res = await fetch(`${DATA_API_BASE}/v2/prices-history?${query.toString()}`, {
-        signal: withTimeout(5_000),
-      });
-      if (!res.ok) throw new Error(`Polymarket history returned ${res.status}`);
-      const body = (await res.json()) as {
-        data?: { timestamp: number; price: number; resolution_seconds?: number }[];
+        points: [...points.entries()]
+          .map(([t, price]) => ({ t, price }))
+          .sort((a, b) => a.t - b.t),
       };
-      const points = (body.data ?? [])
-        .filter((row) => Number.isFinite(row.timestamp) && Number.isFinite(row.price))
-        .map((row) => ({ t: row.timestamp, price: row.price }));
-      return { tokenId, points };
     }),
   );
 

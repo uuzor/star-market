@@ -327,6 +327,7 @@ export function MarketsHome({
               <ProbabilityChart
                 history={featuredMarket.history[featuredTf]}
                 outcomes={featuredMarket.outcomes}
+                isBinary={featuredMarket.type === 'binary'}
                 timeframe={featuredTf}
                 onTimeframeChange={setFeaturedTf}
                 height={220}
